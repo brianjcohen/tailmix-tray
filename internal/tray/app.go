@@ -253,13 +253,14 @@ func (a *App) offerGrant(ops []string) bool {
 	return c.known && !c.is
 }
 
-// forgetOperators makes the next update check tailmixd's operator list
-// from the start, even if it has not changed, as after a grant attempt.
+// forgetOperators drops the answer, so no offer shows until the next
+// update has checked tailmixd's operator list from the start, even if it
+// has not changed. It is for after a grant attempt.
 func (a *App) forgetOperators() {
 	c := &a.ops
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.stale = true
+	c.stale, c.known = true, false
 	if c.timer != nil {
 		c.timer.Stop()
 		c.timer = nil
@@ -327,36 +328,6 @@ func (a *App) checkOperator(gen int, ops []string) {
 			a.startCheckLocked()
 		}
 	})
-}
-
-// isOperatorNow reports whether tailmixd's operator list admits the account.
-// It looks until it does, for at most wait, and at least once. A list it is
-// sure about is not resolved again unless it changes. An unsure answer
-// counts as no.
-func (a *App) isOperatorNow(wait time.Duration) bool {
-	ctx, cancel := context.WithTimeout(a.ctx, max(wait, fetchTimeout))
-	defer cancel()
-	deadline := time.Now().Add(wait)
-	sureOf := ""
-	for {
-		if ops, err := a.client.Operators(ctx); err == nil && joinOps(ops) != sureOf {
-			is, sure := daemon.CheckOperator(ops, *a.account, a.resolve)
-			if is {
-				return true
-			}
-			if sure {
-				sureOf = joinOps(ops)
-			}
-		}
-		if !time.Now().Before(deadline) {
-			return false
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
 }
 
 // update fetches tailmixd's state and shows it.

@@ -5,7 +5,6 @@ package tray
 import (
 	"context"
 	"errors"
-	"time"
 
 	"fyne.io/systray"
 
@@ -68,23 +67,11 @@ func (a *App) renderMenu(v model.View) {
 			a.actFor("make "+v.GrantControl+" a tailmix operator", grantTimeout, func(ctx context.Context) error {
 				defer a.granting.Store(false)
 				err := a.grant(ctx)
-				if errors.Is(err, desktop.ErrCanceled) {
-					return err // Nothing happened.
-				}
-				// Whatever else happened, the account's standing may have
-				// changed, even with the list unchanged.
-				defer a.forgetOperators()
-				if err != nil {
-					// The work may have been done anyway. Once the prompt
-					// returns, its root program has finished, unless the
-					// prompt ran out of time, so only then wait for it.
-					wait := time.Duration(0)
-					if errors.Is(err, desktop.ErrTimedOut) {
-						wait = 5 * time.Second
-					}
-					if a.isOperatorNow(wait) {
-						return nil
-					}
+				if !errors.Is(err, desktop.ErrCanceled) {
+					// Whatever happened, the account's standing may have
+					// changed, even with the list unchanged: hide the
+					// offer and check again.
+					a.forgetOperators()
 				}
 				return err
 			})

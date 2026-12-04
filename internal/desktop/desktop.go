@@ -15,7 +15,7 @@ var ErrCanceled = errors.New("authentication was canceled")
 // ErrTimedOut reports an administrator prompt stopped by its time limit.
 // The work may still have been done, if the password was given just
 // before.
-var ErrTimedOut = errors.New("timed out waiting for an administrator's password")
+var ErrTimedOut = errors.New("timed out waiting for an administrator's password; if it was entered, the change may still have been made")
 
 // promptContextErr explains why an administrator prompt stopped early, if
 // its context ended: it timed out, or the tray is quitting, which needs no
