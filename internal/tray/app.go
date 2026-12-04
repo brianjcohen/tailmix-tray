@@ -311,7 +311,11 @@ func (a *App) checkOperator(gen int, ops []string) {
 	}
 	defer a.poke()
 	if c.gen != gen {
-		a.startCheckLocked() // Started over meanwhile.
+		// Started over meanwhile. After forgetOperators, the next
+		// offerGrant starts the check, with the list it then has.
+		if !c.stale {
+			a.startCheckLocked()
+		}
 		return
 	}
 	c.tries++

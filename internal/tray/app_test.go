@@ -122,6 +122,67 @@ func TestOfferGrant(t *testing.T) {
 		t.Fatal("offered to an operator after a recheck")
 	}
 
+	// A check running when a grant is tried is discarded: its answer is
+	// from before. Only one more check follows.
+	gate := make(chan struct{})
+	var granted atomic.Bool
+	var bobLookups atomic.Int32
+	b := New(Options{
+		Account: &daemon.Account{Name: "alex", UID: 1000, GIDs: []uint32{1000}},
+		Resolver: &daemon.Resolver{UserID: func(name string) (string, error) {
+			if name != "bob" {
+				return "", user.UnknownUserError(name)
+			}
+			now := granted.Load()
+			if bobLookups.Add(1) == 1 {
+				<-gate // The first check is still running at the grant.
+			}
+			if now {
+				return "1000", nil // Now bob is another name for alex.
+			}
+			return "", user.UnknownUserError(name)
+		}},
+	})
+	ops := []string{"bob"}
+	b.offerGrant(ops)
+	for bobLookups.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	granted.Store(true)
+	b.forgetOperators()
+	close(gate)
+	// Let the old check finish before the next update, as when the grant's
+	// own refresh comes later.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		b.ops.mu.Lock()
+		running := b.ops.running
+		b.ops.mu.Unlock()
+		if !running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the old check did not finish")
+		}
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if b.offerGrant(ops) {
+			t.Fatal("offered on the answer from before the grant")
+		}
+		b.ops.mu.Lock()
+		done := b.ops.known && !b.ops.running && !b.ops.stale
+		b.ops.mu.Unlock()
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no answer after the grant")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if n := bobLookups.Load(); n != 2 {
+		t.Errorf("%d checks around a grant, want 2", n)
+	}
+
 	root := New(Options{Account: &daemon.Account{Name: "root", UID: 0}})
 	if root.settleForTest(t) {
 		t.Fatal("offered to root")
