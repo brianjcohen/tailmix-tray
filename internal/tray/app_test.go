@@ -104,7 +104,8 @@ func TestOfferGrant(t *testing.T) {
 
 	// Starting over, as after a grant, checks again even for the same list.
 	settled = lookups.Load()
-	a.recheckOperators()
+	a.forgetOperators()
+	a.offerGrant([]string{"flaky"})
 	for deadline := time.Now().Add(5 * time.Second); ; {
 		a.ops.mu.Lock()
 		idle := !a.ops.running

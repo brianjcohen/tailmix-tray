@@ -227,6 +227,7 @@ type operatorCheck struct {
 	key     string // the list it is for
 	ops     []string
 	gen     int  // counts restarts, so a check started earlier is not taken
+	stale   bool // check again even if the list is the same
 	known   bool // is holds an answer to show
 	is      bool
 	running bool
@@ -246,19 +247,23 @@ func (a *App) offerGrant(ops []string) bool {
 	defer c.mu.Unlock()
 	// gen is 0 until the first check, whose list may well be empty, the
 	// zero key.
-	if key := joinOps(ops); c.key != key || c.gen == 0 {
+	if key := joinOps(ops); c.key != key || c.gen == 0 || c.stale {
 		a.recheckLocked(key, ops)
 	}
 	return c.known && !c.is
 }
 
-// recheckOperators checks the last operator list again from the start, for
-// when the account's standing may have changed while the list did not.
-func (a *App) recheckOperators() {
+// forgetOperators makes the next update check tailmixd's operator list
+// from the start, even if it has not changed, as after a grant attempt.
+func (a *App) forgetOperators() {
 	c := &a.ops
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	a.recheckLocked(c.key, c.ops)
+	c.stale = true
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
 }
 
 // recheckLocked starts over for the given list. It keeps any answer for the
@@ -268,7 +273,7 @@ func (a *App) recheckLocked(key string, ops []string) {
 	if c.key != key {
 		c.known = false
 	}
-	c.key, c.ops, c.tries = key, ops, 0
+	c.key, c.ops, c.tries, c.stale = key, ops, 0, false
 	c.gen++
 	if c.timer != nil {
 		c.timer.Stop()
@@ -290,15 +295,18 @@ func (a *App) startCheckLocked() {
 }
 
 func (a *App) checkOperator(gen int, ops []string) {
-	if a.stopped() {
-		return
+	var is, sure bool
+	if !a.stopped() {
+		is, sure = daemon.CheckOperator(ops, *a.account, a.resolve)
 	}
-	is, sure := daemon.CheckOperator(ops, *a.account, a.resolve)
 	c := &a.ops
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	defer a.poke()
 	c.running = false
+	if a.stopped() {
+		return
+	}
+	defer a.poke()
 	if c.gen != gen {
 		a.startCheckLocked() // Started over meanwhile.
 		return
@@ -321,20 +329,27 @@ func (a *App) checkOperator(gen int, ops []string) {
 	})
 }
 
-// isOperatorNow reports whether tailmixd's operator list admits the account,
-// reading it for up to 5 seconds until it does: a grant can land just after
-// its prompt was stopped. It resolves names only when the list changes. An
-// unsure answer counts as no.
-func (a *App) isOperatorNow() bool {
-	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+// isOperatorNow reports whether tailmixd's operator list admits the account.
+// It looks until it does, for at most wait, and at least once. A list it is
+// sure about is not resolved again unless it changes. An unsure answer
+// counts as no.
+func (a *App) isOperatorNow(wait time.Duration) bool {
+	ctx, cancel := context.WithTimeout(a.ctx, max(wait, fetchTimeout))
 	defer cancel()
-	checked := ""
+	deadline := time.Now().Add(wait)
+	sureOf := ""
 	for {
-		if ops, err := a.client.Operators(ctx); err == nil && joinOps(ops) != checked {
-			checked = joinOps(ops)
-			if is, _ := daemon.CheckOperator(ops, *a.account, a.resolve); is {
+		if ops, err := a.client.Operators(ctx); err == nil && joinOps(ops) != sureOf {
+			is, sure := daemon.CheckOperator(ops, *a.account, a.resolve)
+			if is {
 				return true
 			}
+			if sure {
+				sureOf = joinOps(ops)
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return false
 		}
 		select {
 		case <-ctx.Done():

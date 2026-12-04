@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -211,10 +212,12 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 			if grants.Add(1) == 1 {
 				return desktop.ErrCanceled // The first time, the user cancels.
 			}
+			// The second time, the grant works but its report is lost:
+			// the tray must see that and not report a failure.
 			fake.mu.Lock()
 			fake.operators = []string{"alex"}
 			fake.mu.Unlock()
-			return nil
+			return errors.New("lost the reply")
 		},
 	})
 	ctx, cancel := context.WithCancel(context.Background())
