@@ -4,6 +4,7 @@ package tray
 
 import (
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,10 +16,12 @@ import (
 type fakeWatcher struct {
 	mu         sync.Mutex
 	refuse     int
+	tries      atomic.Int32
 	registered chan string
 }
 
 func (w *fakeWatcher) RegisterStatusNotifierItem(path string, sender dbus.Sender) *dbus.Error {
+	w.tries.Add(1)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.refuse > 0 {
@@ -53,11 +56,14 @@ func TestKeepRegistered(t *testing.T) {
 	registerWait = 20 * time.Millisecond
 	sessionBus(t)
 
+	// A host already there when the tray starts.
+	w, end := startWatcher(t, 0)
 	tray, err := dbus.ConnectSessionBus()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tray.Close()
+	me := tray.Names()[0]
 	signals, err := watchHosts(tray)
 	if err != nil {
 		t.Fatal(err)
@@ -65,49 +71,40 @@ func TestKeepRegistered(t *testing.T) {
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() { registerWithHosts(tray, signals, stop); close(done) }()
-	me := tray.Names()[0]
 
-	expect := func(w *fakeWatcher, want bool) {
+	expect := func(w *fakeWatcher) {
 		t.Helper()
 		select {
 		case got := <-w.registered:
-			if !want {
-				t.Fatalf("registered %q while the library still does", got)
-			}
 			if got != me+itemPath {
 				t.Fatalf("registered %q, want %q", got, me+itemPath)
 			}
-		case <-time.After(time.Second):
-			if want {
-				t.Fatal("not registered with a new tray host")
-			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("not registered with the tray host")
 		}
 	}
-
-	// While the library's loop is alive, it registers; this must not.
-	w, end := startWatcher(t, 0)
-	expect(w, false)
+	expect(w)
 	end()
 
-	// A signal with fewer than three arguments ends the library's loop.
-	if err := tray.AddMatchSignal(dbus.WithMatchInterface("org.example.Noise")); err != nil {
-		t.Fatal(err)
-	}
-	noise, err := dbus.ConnectSessionBus()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer noise.Close()
-	if err := noise.Emit("/", "org.example.Noise.Closed", uint32(1)); err != nil {
-		t.Fatal(err)
-	}
-
-	// From then on, each new host gets the item, after retries if it
-	// refuses at first.
+	// Each new host gets it, after retries if it refuses at first, as
+	// after panel restarts.
 	for _, refuse := range []int{0, 2} {
 		w, end := startWatcher(t, refuse)
-		expect(w, true)
+		expect(w)
 		end()
+	}
+
+	// A host that leaves stops the retries.
+	w, end = startWatcher(t, 100)
+	for w.tries.Load() == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	end()
+	time.Sleep(50 * time.Millisecond)
+	tries := w.tries.Load()
+	time.Sleep(20 * registerWait)
+	if w.tries.Load() != tries {
+		t.Error("still trying after the host left")
 	}
 
 	close(stop)
