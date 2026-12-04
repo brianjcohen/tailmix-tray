@@ -10,47 +10,47 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-// fakeWatcher is a tray host's StatusNotifierWatcher that records who
-// registers.
+// fakeWatcher is a tray host's StatusNotifierWatcher. It refuses the
+// first refuse registrations, as a host that is still starting might.
 type fakeWatcher struct {
 	mu         sync.Mutex
-	items      []string
+	refuse     int
 	registered chan string
 }
 
 func (w *fakeWatcher) RegisterStatusNotifierItem(path string, sender dbus.Sender) *dbus.Error {
 	w.mu.Lock()
-	w.items = append(w.items, string(sender)+path)
-	w.mu.Unlock()
+	defer w.mu.Unlock()
+	if w.refuse > 0 {
+		w.refuse--
+		return dbus.NewError("org.freedesktop.DBus.Error.UnknownObject", nil)
+	}
 	w.registered <- string(sender) + path
 	return nil
 }
 
-func (w *fakeWatcher) Get(iface, prop string) (dbus.Variant, *dbus.Error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return dbus.MakeVariant(append([]string{}, w.items...)), nil
-}
-
-// startWatcher starts a tray host on its own connection, listing items.
-func startWatcher(t *testing.T, items ...string) (*fakeWatcher, *dbus.Conn) {
+// startWatcher starts a tray host on its own connection and returns a
+// function that stops it.
+func startWatcher(t *testing.T, refuse int) (*fakeWatcher, func()) {
 	t.Helper()
 	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &fakeWatcher{items: items, registered: make(chan string, 4)}
+	w := &fakeWatcher{refuse: refuse, registered: make(chan string, 4)}
 	conn.ExportMethodTable(map[string]any{"RegisterStatusNotifierItem": w.RegisterStatusNotifierItem}, watcherPath, watcherName)
-	conn.ExportMethodTable(map[string]any{"Get": w.Get}, watcherPath, "org.freedesktop.DBus.Properties")
 	if reply, err := conn.RequestName(watcherName, dbus.NameFlagDoNotQueue); err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
 		t.Fatalf("own %s: %v %v", watcherName, reply, err)
 	}
-	return w, conn
+	return w, func() {
+		conn.ReleaseName(watcherName)
+		conn.Close()
+	}
 }
 
 func TestKeepRegistered(t *testing.T) {
-	defer func(d time.Duration) { registerDelay = d }(registerDelay)
-	registerDelay = 50 * time.Millisecond
+	defer func(d time.Duration) { registerWait = d }(registerWait)
+	registerWait = 20 * time.Millisecond
 	sessionBus(t)
 
 	tray, err := dbus.ConnectSessionBus()
@@ -58,14 +58,38 @@ func TestKeepRegistered(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tray.Close()
+	signals, err := watchHosts(tray)
+	if err != nil {
+		t.Fatal(err)
+	}
 	stop := make(chan struct{})
 	done := make(chan struct{})
-	go func() { keepRegistered(tray, stop); close(done) }()
-	time.Sleep(100 * time.Millisecond) // Let it add its match rule.
+	go func() { registerWithHosts(tray, signals, stop); close(done) }()
 	me := tray.Names()[0]
 
-	// A signal with fewer than three arguments, of the kind that ends the
-	// library's own loop, must not end this one.
+	expect := func(w *fakeWatcher, want bool) {
+		t.Helper()
+		select {
+		case got := <-w.registered:
+			if !want {
+				t.Fatalf("registered %q while the library still does", got)
+			}
+			if got != me+itemPath {
+				t.Fatalf("registered %q, want %q", got, me+itemPath)
+			}
+		case <-time.After(time.Second):
+			if want {
+				t.Fatal("not registered with a new tray host")
+			}
+		}
+	}
+
+	// While the library's loop is alive, it registers; this must not.
+	w, end := startWatcher(t, 0)
+	expect(w, false)
+	end()
+
+	// A signal with fewer than three arguments ends the library's loop.
 	if err := tray.AddMatchSignal(dbus.WithMatchInterface("org.example.Noise")); err != nil {
 		t.Fatal(err)
 	}
@@ -78,29 +102,12 @@ func TestKeepRegistered(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A new host that does not list the item gets it registered, twice
-	// over, as after two panel restarts.
-	for range 2 {
-		w, conn := startWatcher(t)
-		select {
-		case got := <-w.registered:
-			if got != me+itemPath {
-				t.Errorf("registered %q, want %q", got, me+itemPath)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("not registered with a new tray host")
-		}
-		conn.Close()
-	}
-
-	// A host that already lists it, as when the library registered, is
-	// left alone.
-	w, conn := startWatcher(t, me+itemPath)
-	defer conn.Close()
-	select {
-	case got := <-w.registered:
-		t.Errorf("registered %q again", got)
-	case <-time.After(10 * registerDelay):
+	// From then on, each new host gets the item, after retries if it
+	// refuses at first.
+	for _, refuse := range []int{0, 2} {
+		w, end := startWatcher(t, refuse)
+		expect(w, true)
+		end()
 	}
 
 	close(stop)

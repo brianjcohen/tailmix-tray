@@ -3,9 +3,9 @@
 package tray
 
 import (
+	"context"
 	"fmt"
 	"log"
-	"strings"
 	"time"
 
 	"fyne.io/systray"
@@ -55,18 +55,39 @@ const (
 	itemPath    = "/StatusNotifierItem" // the library's
 )
 
-// registerDelay is how long keepRegistered gives the library to register
-// with a new tray host before checking.
-var registerDelay = time.Second
+// Registering with a new tray host: the first wait between tries, and how
+// many tries. Waits double.
+var (
+	registerWait  = time.Second
+	registerTries = 5
+)
 
-// keepRegistered registers the item with each new tray host if the library
-// has not, until stop is closed. The library means to, but its loop ends
-// for good at the first other signal on the shared connection with fewer
-// than three arguments, such as a notification closing, and then the icon
-// is lost at the next panel restart or suspend
-// (https://github.com/fyne-io/systray/issues/131). Remove this once a
-// release has the fix (https://github.com/fyne-io/systray/pull/132).
+// keepRegistered registers the item with each new tray host once the
+// library has stopped doing so, until stop is closed.
+//
+// The library means to register whenever a host appears, but its loop
+// ends for good at the first signal on the shared connection with fewer
+// than three arguments, and then the icon is lost at the next panel restart
+// or suspend (https://github.com/fyne-io/systray/issues/131). Every signal
+// it sees, this sees too, so it knows when that happened, and until then
+// leaves registering to the library. Remove this once a release has the fix
+// (https://github.com/fyne-io/systray/pull/132).
+//
+// A dead library loop also leaves its signal channel full, so godbus parks
+// a goroutine for each later signal on the connection. The tray's
+// connection carries few signals, so that is accepted until the fix.
 func keepRegistered(conn *dbus.Conn, stop <-chan struct{}) {
+	signals, err := watchHosts(conn)
+	if err != nil {
+		log.Printf("watch for tray hosts: %v", err)
+		return
+	}
+	registerWithHosts(conn, signals, stop)
+}
+
+// watchHosts subscribes to every signal on conn, including tray hosts
+// appearing.
+func watchHosts(conn *dbus.Conn) (chan *dbus.Signal, error) {
 	if err := conn.AddMatchSignal(
 		dbus.WithMatchObjectPath("/org/freedesktop/DBus"),
 		dbus.WithMatchInterface("org.freedesktop.DBus"),
@@ -74,13 +95,39 @@ func keepRegistered(conn *dbus.Conn, stop <-chan struct{}) {
 		dbus.WithMatchMember("NameOwnerChanged"),
 		dbus.WithMatchArg(0, watcherName),
 	); err != nil {
-		log.Printf("watch for tray hosts: %v", err)
-		return
+		return nil, err
 	}
 	signals := make(chan *dbus.Signal, 16)
 	conn.Signal(signals)
+	return signals, nil
+}
+
+func registerWithHosts(conn *dbus.Conn, signals chan *dbus.Signal, stop <-chan struct{}) {
 	defer conn.RemoveSignal(signals)
-	var check <-chan time.Time
+	libraryRegisters := true
+	var retry <-chan time.Time
+	tries := 0
+	attempt := func() {
+		select {
+		case <-stop:
+			return // Quitting: the connection is closing.
+		default:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		call := conn.Object(watcherName, watcherPath).CallWithContext(ctx, watcherName+".RegisterStatusNotifierItem", 0, itemPath)
+		tries++
+		switch {
+		case call.Err == nil:
+			retry = nil
+		case tries < registerTries:
+			// The host may not have exported its watcher yet.
+			retry = time.After(registerWait << (tries - 1))
+		default:
+			retry = nil
+			log.Printf("register with the tray host: %v", call.Err)
+		}
+	}
 	for {
 		select {
 		case <-stop:
@@ -89,38 +136,21 @@ func keepRegistered(conn *dbus.Conn, stop <-chan struct{}) {
 			if !ok {
 				return // The connection closed.
 			}
-			// The channel gets every signal on the connection.
-			if sig.Name != "org.freedesktop.DBus.NameOwnerChanged" || sig.Sender != "org.freedesktop.DBus" || len(sig.Body) != 3 {
+			if len(sig.Body) < 3 {
+				libraryRegisters = false // What ends the library's loop.
+				continue
+			}
+			if libraryRegisters || sig.Name != "org.freedesktop.DBus.NameOwnerChanged" || sig.Sender != "org.freedesktop.DBus" {
 				continue
 			}
 			name, _ := sig.Body[0].(string)
 			owner, _ := sig.Body[2].(string)
 			if name == watcherName && owner != "" {
-				check = time.After(registerDelay)
+				tries = 0
+				attempt()
 			}
-		case <-check:
-			check = nil
-			ensureRegistered(conn)
+		case <-retry:
+			attempt()
 		}
-	}
-}
-
-// ensureRegistered registers the item with the tray host unless the host
-// already lists it. Hosts list items as the owner's bus name followed by
-// the item's path.
-func ensureRegistered(conn *dbus.Conn) {
-	watcher := conn.Object(watcherName, watcherPath)
-	if v, err := watcher.GetProperty(watcherName + ".RegisteredStatusNotifierItems"); err == nil {
-		if items, ok := v.Value().([]string); ok && len(conn.Names()) > 0 {
-			me := conn.Names()[0]
-			for _, item := range items {
-				if item == me || strings.HasPrefix(item, me+"/") {
-					return
-				}
-			}
-		}
-	}
-	if call := watcher.Call(watcherName+".RegisterStatusNotifierItem", 0, itemPath); call.Err != nil {
-		log.Printf("register with the tray host: %v", call.Err)
 	}
 }
