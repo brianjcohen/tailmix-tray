@@ -4,6 +4,7 @@ package tray
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -56,12 +57,24 @@ const (
 )
 
 // Registering with a tray host: how long to give a new host to export its
-// watcher, doubling between tries up to the longest; and how many tries.
+// watcher, doubling between tries up to the longest. Tries go on for as
+// long as the host is there and refuses.
 var (
 	registerWait    = time.Second
 	registerMaxWait = 30 * time.Second
-	registerTries   = 5
 )
+
+// retryWait is the wait before try n+1, after n tries.
+func retryWait(n int) time.Duration {
+	wait := registerWait
+	for range n {
+		if wait >= registerMaxWait {
+			break
+		}
+		wait *= 2
+	}
+	return min(wait, registerMaxWait)
+}
 
 // keepRegistered registers the item with each new tray host, and with the
 // one already there when it starts, until stop is closed.
@@ -114,6 +127,15 @@ func isClosed(c <-chan struct{}) bool {
 	}
 }
 
+// hostPresent reports whether a tray host is running. Tests replace it.
+var hostPresent = func(conn *dbus.Conn) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var owned bool
+	err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, watcherName).Store(&owned)
+	return owned, err
+}
+
 // registerItem registers the item with the tray host. Tests replace it.
 var registerItem = func(conn *dbus.Conn) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -126,10 +148,7 @@ func registerWithHosts(conn *dbus.Conn, signals chan *dbus.Signal, stop <-chan s
 	var next <-chan time.Time // the next try, if one is due
 	tries := 0
 	// A host may appear while the library starts, before either watches.
-	var owned bool
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, watcherName).Store(&owned)
-	cancel()
+	owned, err := hostPresent(conn)
 	if err != nil && !isClosed(stop) {
 		log.Printf("look for a tray host: %v", err)
 	}
@@ -161,14 +180,17 @@ func registerWithHosts(conn *dbus.Conn, signals chan *dbus.Signal, stop <-chan s
 			}
 			err := registerItem(conn)
 			tries++
+			var dbusErr dbus.Error
 			switch {
 			case err == nil:
 				next = nil
-			case tries < registerTries:
-				next = time.After(min(registerWait<<tries, registerMaxWait))
+			case errors.As(err, &dbusErr) && dbusErr.Name == "org.freedesktop.DBus.Error.ServiceUnknown":
+				next = nil // No host after all; one appearing is announced.
 			default:
-				next = nil
-				log.Printf("register with the tray host: %v", err)
+				if tries == 5 {
+					log.Printf("register with the tray host, still trying: %v", err)
+				}
+				next = time.After(retryWait(tries))
 			}
 		}
 	}

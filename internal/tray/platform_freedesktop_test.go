@@ -3,6 +3,7 @@
 package tray
 
 import (
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -45,19 +46,35 @@ func startWatcher(t *testing.T, refuse int) (*fakeWatcher, func()) {
 	if reply, err := conn.RequestName(watcherName, dbus.NameFlagDoNotQueue); err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
 		t.Fatalf("own %s: %v %v", watcherName, reply, err)
 	}
-	return w, func() {
+	end := sync.OnceFunc(func() {
 		conn.ReleaseName(watcherName)
 		conn.Close()
+	})
+	t.Cleanup(end) // Even if the test stops early.
+	return w, end
+}
+
+func TestRetryWait(t *testing.T) {
+	defer func(wait, most time.Duration) { registerWait, registerMaxWait = wait, most }(registerWait, registerMaxWait)
+	registerWait, registerMaxWait = time.Second, 30*time.Second
+	for n, want := range []time.Duration{1, 2, 4, 8, 16, 30, 30} {
+		if got := retryWait(n); got != want*time.Second {
+			t.Errorf("retryWait(%d) = %v, want %v", n, got, want*time.Second)
+		}
+	}
+	if got := retryWait(1 << 20); got != 30*time.Second {
+		t.Errorf("retryWait(1<<20) = %v, want the longest wait", got)
 	}
 }
 
 func TestKeepRegistered(t *testing.T) {
-	defer func(wait, most time.Duration, tries int, f func(*dbus.Conn) error) {
-		registerWait, registerMaxWait, registerTries, registerItem = wait, most, tries, f
-	}(registerWait, registerMaxWait, registerTries, registerItem)
-	// Tries go on at a steady pace for as long as they are meant to, so
-	// only a host leaving can stop them.
-	registerWait, registerMaxWait, registerTries = 20*time.Millisecond, 20*time.Millisecond, 1<<20
+	defer func(wait, most time.Duration, f func(*dbus.Conn) error, present func(*dbus.Conn) (bool, error)) {
+		registerWait, registerMaxWait, registerItem, hostPresent = wait, most, f, present
+	}(registerWait, registerMaxWait, registerItem, hostPresent)
+	// Tries go on at a steady pace, so only a host leaving can stop them.
+	registerWait, registerMaxWait = 20*time.Millisecond, 20*time.Millisecond
+	// Looking for a host at start fails: the tray must try anyway.
+	hostPresent = func(*dbus.Conn) (bool, error) { return false, errors.New("bus busy") }
 	// Count the tray's own tries, which go on even with no host to see them.
 	var attempts atomic.Int32
 	register := registerItem
