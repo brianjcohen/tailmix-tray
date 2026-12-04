@@ -198,83 +198,139 @@ func (a *App) loop(ctx context.Context) {
 	}
 }
 
-// Retrying an unsure operator check: the first wait, and how many tries
-// before an unsure answer is taken anyway. Waits double: about 15 minutes in
-// all.
+// Re-checking an unsure operator answer: the first wait, doubling up to
+// the longest; and how many tries before an unsure answer is shown anyway.
+// Four waits come before the fifth try, about 7.5 minutes; checks then go
+// on at the longest wait until an answer is sure.
 var (
 	opsRetryWait  = 30 * time.Second
+	opsRetryMax   = 5 * time.Minute
 	opsRetryTries = 5
 )
 
 // operatorCheck is the answer to whether the account is an operator, for
 // one operator list. Resolving names can mean slow directory lookups, so it
-// runs in the background and only when the list changes.
+// runs in the background, when the list changes and while the answer is
+// unsure.
 type operatorCheck struct {
 	mu      sync.Mutex
 	key     string // the list it is for
-	known   bool
+	ops     []string
+	gen     int  // counts restarts, so a check started earlier is not taken
+	known   bool // is holds an answer to show
 	is      bool
 	running bool
 	tries   int
-	retryAt time.Time
+	timer   *time.Timer
 }
 
 func joinOps(ops []string) string { return strings.Join(ops, "\x00") }
 
 // offerGrant reports whether to offer to make the account an operator,
-// given tailmixd's operator list. Until it knows, it does not offer:
-// asking for a password needlessly is worse than offering late. It starts
-// a check when needed and pokes loop when one finishes.
+// given tailmixd's operator list. Until it has an answer, it does not
+// offer: asking for a password needlessly is worse than offering late. It
+// starts a check when the list changes; a finished check pokes loop.
 func (a *App) offerGrant(ops []string) bool {
-	key := joinOps(ops)
 	c := &a.ops
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.key != key {
-		// A check still running for the old list finishes, finds the
-		// list changed, and pokes; this list's check starts then.
-		c.key, c.known, c.tries, c.retryAt = key, false, 0, time.Time{}
+	// gen is 0 until the first check, whose list may well be empty, the
+	// zero key.
+	if key := joinOps(ops); c.key != key || c.gen == 0 {
+		a.recheckLocked(key, ops)
 	}
-	if c.known {
-		return !c.is
-	}
-	if !c.running && !time.Now().Before(c.retryAt) {
-		c.running = true
-		go a.checkOperator(key, ops)
-	}
-	return false
+	return c.known && !c.is
 }
 
-func (a *App) checkOperator(key string, ops []string) {
+// recheckOperators checks the current list again from the start, as after
+// a grant attempt, which may have changed what the user is.
+func (a *App) recheckOperators() {
+	c := &a.ops
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a.recheckLocked(c.key, c.ops)
+}
+
+// recheckLocked starts over for the given list. It keeps any answer for the
+// same list on show until the new one comes. Call it with a.ops.mu held.
+func (a *App) recheckLocked(key string, ops []string) {
+	c := &a.ops
+	if c.key != key {
+		c.known = false
+	}
+	c.key, c.ops, c.tries = key, ops, 0
+	c.gen++
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+	a.startCheckLocked()
+}
+
+// startCheckLocked checks c.ops in the background. If a check is already
+// running, it starts the next one when it finishes. Call it with a.ops.mu
+// held.
+func (a *App) startCheckLocked() {
+	c := &a.ops
+	if c.running {
+		return
+	}
+	c.running = true
+	go a.checkOperator(c.gen, c.ops)
+}
+
+func (a *App) checkOperator(gen int, ops []string) {
 	is, sure := daemon.CheckOperator(ops, *a.account, a.resolve)
 	c := &a.ops
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	defer a.poke()
 	c.running = false
-	if c.key == key {
-		c.tries++
-		if sure || c.tries >= opsRetryTries {
-			c.known, c.is = true, is
-		} else {
-			wait := opsRetryWait << (c.tries - 1)
-			c.retryAt = time.Now().Add(wait)
-			time.AfterFunc(wait, a.poke)
-		}
+	if c.gen != gen {
+		a.startCheckLocked() // Started over meanwhile.
+		return
 	}
-	c.mu.Unlock()
-	a.poke()
+	c.tries++
+	if sure || c.tries >= opsRetryTries {
+		c.known, c.is = true, is
+	}
+	if sure {
+		return
+	}
+	wait := min(opsRetryWait<<min(c.tries-1, 16), opsRetryMax)
+	c.timer = time.AfterFunc(wait, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.gen == gen {
+			c.timer = nil
+			a.startCheckLocked()
+		}
+	})
 }
 
-// isOperatorNow asks tailmixd for its operator list and checks it at once,
-// whatever is known so far.
+// isOperatorNow reports whether tailmixd's operator list admits the account,
+// reading it for a few seconds until it does: a grant can land just after
+// its prompt was stopped. An unsure answer counts as no.
 func (a *App) isOperatorNow() bool {
-	ctx, cancel := context.WithTimeout(a.ctx, fetchTimeout)
-	defer cancel()
-	ops, err := a.client.Operators(ctx)
-	if err != nil {
-		return false
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(a.ctx, fetchTimeout)
+		ops, err := a.client.Operators(ctx)
+		cancel()
+		if err == nil {
+			if is, _ := daemon.CheckOperator(ops, *a.account, a.resolve); is {
+				return true
+			}
+		}
+		if time.Now().After(deadline) || a.ctx.Err() != nil {
+			return false
+		}
+		select {
+		case <-a.ctx.Done():
+			return false
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
-	is, _ := daemon.CheckOperator(ops, *a.account, a.resolve)
-	return is
 }
 
 // update fetches tailmixd's state and shows it.

@@ -66,6 +66,8 @@ func (a *App) renderMenu(v model.View) {
 			}
 			a.actFor("make "+v.GrantControl+" a tailmix operator", grantTimeout, func(ctx context.Context) error {
 				defer a.granting.Store(false)
+				// Whatever happened, the answer may have changed.
+				defer a.recheckOperators()
 				err := a.grant(ctx)
 				// A prompt stopped after the password was given, as when
 				// its time runs out, may still have done the work.

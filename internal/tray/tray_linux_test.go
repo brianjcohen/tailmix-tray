@@ -149,7 +149,15 @@ func decodeMenu(v []any) menuNode {
 	return n
 }
 
+// trayRan is set once the tray has run: the library runs once per process,
+// and closes the shared session bus connection when it ends.
+var trayRan bool
+
 func TestTrayAgainstFakeDaemon(t *testing.T) {
+	if trayRan {
+		t.Skip("the tray library runs only once per process")
+	}
+	trayRan = true
 	if raceDetector {
 		// fyne.io/systray v1.12.2 reads its menu version in GetLayout under
 		// one lock and writes it in refresh under another, so a tray host

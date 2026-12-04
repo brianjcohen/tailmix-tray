@@ -13,8 +13,12 @@ import (
 )
 
 func TestOfferGrant(t *testing.T) {
-	defer func(wait time.Duration, tries int) { opsRetryWait, opsRetryTries = wait, tries }(opsRetryWait, opsRetryTries)
-	opsRetryWait, opsRetryTries = 50*time.Millisecond, 2
+	defer func(wait, most time.Duration, tries int) {
+		opsRetryWait, opsRetryMax, opsRetryTries = wait, most, tries
+	}(opsRetryWait, opsRetryMax, opsRetryTries)
+	opsRetryWait, opsRetryMax, opsRetryTries = 20*time.Millisecond, 40*time.Millisecond, 2
+	var flaky atomic.Bool
+	flaky.Store(true)
 
 	var lookups atomic.Int32
 	a := New(Options{
@@ -26,7 +30,10 @@ func TestOfferGrant(t *testing.T) {
 			case "alex":
 				return "1000", nil
 			case "flaky":
-				return "", errors.New("directory server timed out")
+				if flaky.Load() {
+					return "", errors.New("directory server timed out")
+				}
+				return "1000", nil // The directory is back: it is alex.
 			}
 			return "", user.UnknownUserError(name)
 		}},
@@ -72,13 +79,46 @@ func TestOfferGrant(t *testing.T) {
 		t.Fatal("offered to an operator")
 	}
 
-	// An unsure answer is retried, then taken after opsRetryTries.
+	// An unsure answer is retried, then shown after opsRetryTries, and
+	// checks go on until one is sure.
 	before = lookups.Load()
 	if !settle([]string{"flaky"}) {
 		t.Fatal("not offered after retries ran out")
 	}
-	if n := lookups.Load() - before; n != int32(opsRetryTries) {
-		t.Fatalf("%d lookups for an unsure list, want %d", n, opsRetryTries)
+	if n := lookups.Load() - before; n < int32(opsRetryTries) {
+		t.Fatalf("%d lookups for an unsure list, want at least %d", n, opsRetryTries)
+	}
+	flaky.Store(false)
+	deadline := time.Now().Add(5 * time.Second)
+	for a.offerGrant([]string{"flaky"}) {
+		if time.Now().After(deadline) {
+			t.Fatal("still offered after the directory recovered")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	settled := lookups.Load()
+	time.Sleep(200 * time.Millisecond)
+	if lookups.Load() != settled {
+		t.Fatal("still checking after a sure answer")
+	}
+
+	// Starting over, as after a grant, checks again even for the same list.
+	settled = lookups.Load()
+	a.recheckOperators()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		a.ops.mu.Lock()
+		idle := !a.ops.running
+		a.ops.mu.Unlock()
+		if idle && lookups.Load() > settled {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("recheck did not look again")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.offerGrant([]string{"flaky"}) {
+		t.Fatal("offered to an operator after a recheck")
 	}
 
 	root := New(Options{Account: &daemon.Account{Name: "root", UID: 0}})
