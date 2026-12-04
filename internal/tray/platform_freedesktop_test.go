@@ -52,8 +52,15 @@ func startWatcher(t *testing.T, refuse int) (*fakeWatcher, func()) {
 }
 
 func TestKeepRegistered(t *testing.T) {
-	defer func(d time.Duration) { registerWait = d }(registerWait)
+	defer func(d time.Duration, f func(*dbus.Conn) error) { registerWait, registerItem = d, f }(registerWait, registerItem)
 	registerWait = 20 * time.Millisecond
+	// Count the tray's own tries, which go on even with no host to see them.
+	var attempts atomic.Int32
+	register := registerItem
+	registerItem = func(conn *dbus.Conn) error {
+		attempts.Add(1)
+		return register(conn)
+	}
 	sessionBus(t)
 
 	// A host already there when the tray starts.
@@ -96,14 +103,16 @@ func TestKeepRegistered(t *testing.T) {
 
 	// A host that leaves stops the retries.
 	w, end = startWatcher(t, 100)
-	for w.tries.Load() == 0 {
-		time.Sleep(5 * time.Millisecond)
+	for deadline := time.Now().Add(5 * time.Second); w.tries.Load() == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no try with a refusing host")
+		}
 	}
 	end()
 	time.Sleep(50 * time.Millisecond)
-	tries := w.tries.Load()
+	before := attempts.Load()
 	time.Sleep(20 * registerWait)
-	if w.tries.Load() != tries {
+	if attempts.Load() != before {
 		t.Error("still trying after the host left")
 	}
 

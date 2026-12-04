@@ -69,9 +69,11 @@ var (
 // signal on the shared connection with fewer than three arguments, and then
 // the icon is lost at the next panel restart or suspend
 // (https://github.com/fyne-io/systray/issues/131). This registers whether
-// or not the library also did: KDE's, GNOME's, waybar's and XFCE's watchers
-// all take a repeated registration without showing a second icon. Remove it
-// once a release has the fix (https://github.com/fyne-io/systray/pull/132).
+// or not the library also did. The watchers of KDE, GNOME's AppIndicator
+// extension, waybar, XFCE, LXQt and xapp (Cinnamon, MATE) all take a
+// repeated registration without showing a second icon; snixembed's and
+// Budgie's are unchecked. Remove it once a release has the fix
+// (https://github.com/fyne-io/systray/pull/132).
 //
 // A dead library loop also leaves its signal channel full, so godbus parks
 // a goroutine for each later signal on the connection until the tray exits.
@@ -102,13 +104,26 @@ func watchHosts(conn *dbus.Conn) (chan *dbus.Signal, error) {
 	return signals, nil
 }
 
+// registerItem registers the item with the tray host. Tests replace it.
+var registerItem = func(conn *dbus.Conn) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return conn.Object(watcherName, watcherPath).CallWithContext(ctx, watcherName+".RegisterStatusNotifierItem", 0, itemPath).Err
+}
+
 func registerWithHosts(conn *dbus.Conn, signals chan *dbus.Signal, stop <-chan struct{}) {
 	defer conn.RemoveSignal(signals)
 	var next <-chan time.Time // the next try, if one is due
 	tries := 0
 	// A host may appear while the library starts, before either watches.
 	var owned bool
-	if conn.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, watcherName).Store(&owned) == nil && owned {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, watcherName).Store(&owned)
+	cancel()
+	if err != nil {
+		log.Printf("look for a tray host: %v", err)
+	}
+	if owned {
 		next = time.After(registerWait)
 	}
 	for {
@@ -135,18 +150,16 @@ func registerWithHosts(conn *dbus.Conn, signals chan *dbus.Signal, stop <-chan s
 				return // Quitting: the connection is closing.
 			default:
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			call := conn.Object(watcherName, watcherPath).CallWithContext(ctx, watcherName+".RegisterStatusNotifierItem", 0, itemPath)
-			cancel()
+			err := registerItem(conn)
 			tries++
 			switch {
-			case call.Err == nil:
+			case err == nil:
 				next = nil
 			case tries < registerTries:
 				next = time.After(registerWait << tries)
 			default:
 				next = nil
-				log.Printf("register with the tray host: %v", call.Err)
+				log.Printf("register with the tray host: %v", err)
 			}
 		}
 	}
