@@ -30,7 +30,12 @@ func Notify(title, body string) error {
 
 // OpenURL opens url in the user's browser.
 func OpenURL(url string) error {
-	return exec.Command("xdg-open", url).Start()
+	cmd := exec.Command("xdg-open", url)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go cmd.Wait() // Reap it, so it does not linger as a zombie.
+	return nil
 }
 
 // PanelTheme guesses the panel's color scheme. GNOME's top bar is dark
@@ -50,10 +55,19 @@ func PanelTheme() Theme {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	portal := conn.Object("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop")
 	var v dbus.Variant
-	err = conn.Object("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop").
-		CallWithContext(ctx, "org.freedesktop.portal.Settings.ReadOne", 0,
+	err = portal.CallWithContext(ctx, "org.freedesktop.portal.Settings.ReadOne", 0,
+		"org.freedesktop.appearance", "color-scheme").Store(&v)
+	if err != nil {
+		// Portals before Settings version 2 have only Read, which wraps
+		// the value in a second variant.
+		err = portal.CallWithContext(ctx, "org.freedesktop.portal.Settings.Read", 0,
 			"org.freedesktop.appearance", "color-scheme").Store(&v)
+		if inner, ok := v.Value().(dbus.Variant); ok {
+			v = inner
+		}
+	}
 	if err != nil {
 		return Unknown
 	}

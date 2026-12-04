@@ -3,7 +3,10 @@
 package tray
 
 import (
+	"fmt"
+
 	"fyne.io/systray"
+	"github.com/godbus/dbus/v5"
 
 	"github.com/brianjcohen/tailmix-tray/internal/icon"
 	"github.com/brianjcohen/tailmix-tray/internal/model"
@@ -21,7 +24,13 @@ func setIcon(state model.Icon, style icon.Style) { systray.SetIcon(icon.PNG(stat
 // ready callback before it exports the item on D-Bus, so anything the
 // callback sets can be lost and the item can show stale state until its next
 // change. Hold ready back until start has exported the item.
-func runPlatform(ready func(), stop <-chan struct{}) {
+//
+// Without a session bus the library only logs, leaves no item and later
+// panics closing a connection it never made, so check for one first.
+func runPlatform(ready func(), stop <-chan struct{}) error {
+	if _, err := dbus.SessionBus(); err != nil {
+		return fmt.Errorf("no D-Bus session bus, so no tray to show: %w", err)
+	}
 	exported := make(chan struct{})
 	start, end := systray.RunWithExternalLoop(func() {
 		<-exported
@@ -31,4 +40,5 @@ func runPlatform(ready func(), stop <-chan struct{}) {
 	close(exported)
 	<-stop
 	end()
+	return nil
 }

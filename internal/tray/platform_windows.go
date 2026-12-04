@@ -33,10 +33,11 @@ func ico(png []byte) []byte {
 	return append(b, png...)
 }
 
-func runPlatform(ready func(), stop <-chan struct{}) {
+func runPlatform(ready func(), stop <-chan struct{}) error {
 	go func() {
 		<-stop
 		systray.Quit()
 	}()
 	systray.Run(ready, nil)
+	return nil
 }

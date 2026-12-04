@@ -23,6 +23,6 @@ type Options struct {
 
 type App struct{}
 
-func New(Options) *App           { return &App{} }
-func (*App) Run(context.Context) {}
-func (*App) Quit()               {}
+func New(Options) *App                 { return &App{} }
+func (*App) Run(context.Context) error { return nil }
+func (*App) Quit()                     {}

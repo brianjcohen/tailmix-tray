@@ -120,11 +120,14 @@ func (c *Client) do(ctx context.Context, method, path string, request, response 
 
 func responseError(res *http.Response) error {
 	var apiErr Error
-	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&apiErr); err != nil || apiErr.Code == "" && apiErr.Message == "" {
-		return fmt.Errorf("tailmixd returned %s", res.Status)
-	}
+	decodeErr := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&apiErr)
 	if res.StatusCode == http.StatusForbidden && apiErr.Code == "" {
+		// tailmixd answers 403 only for permissions; keep that meaning
+		// even if the body is missing or unreadable.
 		apiErr.Code = "permission_denied"
+	}
+	if decodeErr != nil || apiErr.Message == "" {
+		apiErr.Message = "tailmixd returned " + res.Status
 	}
 	return &apiErr
 }

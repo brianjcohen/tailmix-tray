@@ -1,6 +1,8 @@
 package model
 
 import (
+	"errors"
+	"fmt"
 	"net/netip"
 	"reflect"
 	"strings"
@@ -14,10 +16,17 @@ func running(name string) daemon.Profile {
 }
 
 func TestUnreachable(t *testing.T) {
-	v := Build(daemon.Status{State: "up", Profiles: []daemon.Profile{running("work")}}, nil, daemon.ErrUnreachable)
+	err := fmt.Errorf("%w: dial unix: no such file", daemon.ErrUnreachable)
+	v := Build(daemon.Status{State: "up", Profiles: []daemon.Profile{running("work")}}, nil, err)
 	if v.Reachable || v.Up || v.Icon != (Icon{Glyph: Offline}) || len(v.Profiles) != 0 ||
 		v.Headline != "tailmixd is not running" {
 		t.Fatalf("view = %+v", v)
+	}
+
+	// Any other failure is not "not running", and needs attention.
+	v = Build(daemon.Status{}, nil, errors.New("decode tailmixd response: bad JSON"))
+	if v.Reachable || v.Icon != (Icon{Glyph: Offline, Alert: true}) || v.Headline != "Cannot read tailmix status" {
+		t.Fatalf("view for a bad response = %+v", v)
 	}
 }
 
@@ -161,8 +170,11 @@ func TestExitMenu(t *testing.T) {
 	if v := Build(daemon.Status{State: "up"}, exits, nil); v.Exit.Groups[0].Nodes[0].Checked {
 		t.Fatal("node in another profile shown as selected")
 	}
-	if v := Build(daemon.Status{State: "up"}, &daemon.ExitNodes{}, nil); !v.Exit.NoneChecked {
-		t.Fatal("None not checked without a selection")
+	if v := Build(daemon.Status{State: "up"}, &daemon.ExitNodes{}, nil); !v.Exit.NoneChecked || v.Exit.Unavailable {
+		t.Fatalf("no exit nodes: %+v", v.Exit)
+	}
+	if v := Build(daemon.Status{State: "up"}, nil, nil); !v.Exit.Unavailable {
+		t.Fatal("exit node list that could not be read shown as empty")
 	}
 }
 

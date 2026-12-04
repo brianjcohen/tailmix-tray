@@ -15,7 +15,12 @@ func Notify(title, body string) error {
 
 // OpenURL opens url in the user's browser.
 func OpenURL(url string) error {
-	return exec.Command("open", url).Start()
+	cmd := exec.Command("open", url)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go cmd.Wait() // Reap it, so it does not linger as a zombie.
+	return nil
 }
 
 // PanelTheme is Unknown: macOS recolors template icons for the menu bar

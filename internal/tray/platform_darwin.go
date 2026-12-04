@@ -19,10 +19,11 @@ func setIcon(state model.Icon, style icon.Style) {
 
 // runPlatform runs the native event loop on the calling goroutine, which
 // must be the main one, until stop is closed.
-func runPlatform(ready func(), stop <-chan struct{}) {
+func runPlatform(ready func(), stop <-chan struct{}) error {
 	go func() {
 		<-stop
 		systray.Quit()
 	}()
 	systray.Run(ready, nil)
+	return nil
 }

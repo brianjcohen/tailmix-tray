@@ -6,6 +6,7 @@ package tray
 import (
 	"context"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,7 +55,8 @@ type App struct {
 	stop     chan struct{}
 	stopOnce sync.Once
 	// dirty forces the next update to redraw the menu: set after a failed
-	// action, which some tray hosts show as a toggled checkbox.
+	// action and after any checkbox action, since some tray hosts toggle a
+	// clicked checkbox themselves.
 	dirty atomic.Bool
 
 	shown      bool
@@ -85,8 +87,9 @@ func New(opts Options) *App {
 }
 
 // Run shows the tray until Quit is called or ctx is done. Call it from the
-// main goroutine: macOS requires its event loop there.
-func (a *App) Run(ctx context.Context) {
+// main goroutine: macOS requires its event loop there. It returns an error
+// if there is no tray to show.
+func (a *App) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	a.ctx = ctx
@@ -101,7 +104,7 @@ func (a *App) Run(ctx context.Context) {
 	setIdentity()
 	setIcon(model.Icon{Glyph: model.Offline}, a.style)
 	systray.SetTooltip("tailmix")
-	runPlatform(func() {
+	return runPlatform(func() {
 		go a.watch(ctx)
 		go a.loop(ctx)
 	}, a.stop)
@@ -181,6 +184,9 @@ func (a *App) update(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	if err != nil {
+		a.logf("read status: %v", err)
+	}
 	a.show(model.Build(st, exits, err))
 }
 
@@ -212,7 +218,11 @@ func (a *App) act(what string, fn func(ctx context.Context) error) {
 		if err := fn(ctx); err != nil && a.ctx.Err() == nil {
 			a.logf("%s: %v", what, err)
 			a.dirty.Store(true)
-			if nerr := a.notify("tailmix: could not "+what, err.Error()); nerr != nil {
+			msg := err.Error()
+			if daemon.PermissionDenied(err) && !strings.Contains(msg, "operator") {
+				msg = "Changing tailmix needs root or a tailmix operator."
+			}
+			if nerr := a.notify("tailmix: could not "+what, msg); nerr != nil {
 				a.logf("notify: %v", nerr)
 			}
 		}

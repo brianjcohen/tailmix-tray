@@ -91,8 +91,12 @@ func (a *App) profileMenu(ctx context.Context, item *systray.MenuItem, p model.P
 
 func (a *App) exitMenu(ctx context.Context, item *systray.MenuItem, m model.ExitMenu) {
 	a.onClick(ctx, item.AddSubMenuItemCheckbox("None", "", m.NoneChecked), func() {
-		a.act("stop using the exit node", a.client.ClearExitNode)
+		a.act("stop using the exit node", redrawAfter(a, a.client.ClearExitNode))
 	})
+	if m.Unavailable {
+		item.AddSubMenuItem("Could not list exit nodes", "").Disable()
+		return
+	}
 	if len(m.Groups) == 0 {
 		item.AddSubMenuItem("No exit nodes available", "").Disable()
 		return
@@ -123,10 +127,20 @@ func (a *App) exitChoice(ctx context.Context, parent *systray.MenuItem, n model.
 		return
 	}
 	a.onClick(ctx, item, func() {
-		a.act("use exit node "+n.Label, func(ctx context.Context) error {
+		a.act("use exit node "+n.Label, redrawAfter(a, func(ctx context.Context) error {
 			return a.client.SetExitNode(ctx, n.Profile, n.NodeID)
-		})
+		}))
 	})
+}
+
+// redrawAfter wraps a checkbox's action so that the menu is redrawn after it
+// even if nothing changed: some hosts toggle a checkbox themselves when it
+// is clicked, and the redraw puts back tailmixd's state.
+func redrawAfter(a *App, fn func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		defer a.dirty.Store(true)
+		return fn(ctx)
+	}
 }
 
 // onClick runs fn for each click on item until ctx, the menu's, is done.

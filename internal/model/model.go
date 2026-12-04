@@ -4,6 +4,7 @@ package model
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -67,6 +68,9 @@ type ProfileView struct {
 type ExitMenu struct {
 	// NoneChecked is true when no exit node is selected.
 	NoneChecked bool
+	// Unavailable is true when the exit node list could not be read, as
+	// opposed to there being none.
+	Unavailable bool
 	// Groups has one entry per profile with exit nodes, sorted by profile.
 	Groups []ExitGroup
 }
@@ -94,15 +98,18 @@ type ExitChoice struct {
 }
 
 // Build returns the view for a status snapshot, the exit node list and the
-// error from fetching them. With a non-nil err, st and exits are ignored.
-// exits may be nil, for example while tailmixd is down.
+// error from fetching the status. With a non-nil err, st and exits are
+// ignored. exits is nil when the list was not fetched, as while tailmixd is
+// down, or could not be.
 func Build(st daemon.Status, exits *daemon.ExitNodes, err error) View {
 	if err != nil {
-		return View{
-			Icon:     Icon{Glyph: Offline},
-			Tooltip:  "tailmix: tailmixd is not running",
-			Headline: "tailmixd is not running",
+		headline := "Cannot read tailmix status"
+		glyph := Icon{Glyph: Offline, Alert: true}
+		if errors.Is(err, daemon.ErrUnreachable) {
+			// Not running is a normal state, not an alert.
+			headline, glyph = "tailmixd is not running", Icon{Glyph: Offline}
 		}
+		return View{Icon: glyph, Tooltip: "tailmix: " + headline, Headline: headline}
 	}
 	v := View{Reachable: true, Up: st.State == "up", Warnings: st.Warnings}
 
@@ -212,6 +219,7 @@ func profileView(p daemon.Profile) ProfileView {
 func exitMenu(exits *daemon.ExitNodes, selected *daemon.SelectedExitNode) ExitMenu {
 	menu := ExitMenu{NoneChecked: selected == nil}
 	if exits == nil {
+		menu.Unavailable = true
 		return menu
 	}
 	groups := map[string]*ExitGroup{}

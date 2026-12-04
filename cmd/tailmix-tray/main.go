@@ -62,11 +62,14 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	tray.New(tray.Options{
+	err = tray.New(tray.Options{
 		Client: daemon.New(daemon.Dialer(*socket)),
 		Style:  style,
 		Logf:   log.Printf,
 	}).Run(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
 }
 
 func panelStyle(panel string) (icon.Style, error) {

@@ -100,6 +100,8 @@ func TestStatusAndActions(t *testing.T) {
 func TestErrors(t *testing.T) {
 	c := serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/v1/down":
+			w.WriteHeader(http.StatusForbidden)
 		case "/v1/up":
 			w.WriteHeader(http.StatusForbidden)
 			fmt.Fprint(w, `{"code":"permission_denied","message":"tailmix management commands require root or an operator"}`)
@@ -111,6 +113,9 @@ func TestErrors(t *testing.T) {
 	err := c.SetUp(context.Background(), true)
 	if !PermissionDenied(err) || err.Error() != "tailmix management commands require root or an operator" {
 		t.Fatalf("SetUp error = %v, want permission denied with tailmixd's message", err)
+	}
+	if err := c.SetUp(context.Background(), false); !PermissionDenied(err) || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("SetUp error for an empty 403 = %v, want permission denied naming the status", err)
 	}
 	if err := c.ClearExitNode(context.Background()); err == nil || PermissionDenied(err) || !strings.Contains(err.Error(), "502") {
 		t.Fatalf("ClearExitNode error = %v, want one naming the HTTP status", err)
