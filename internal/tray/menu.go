@@ -69,8 +69,7 @@ func (a *App) renderMenu(v model.View) {
 				err := a.grant(ctx)
 				if !errors.Is(err, desktop.ErrCanceled) {
 					// Whatever happened, the account's standing may have
-					// changed, even with the list unchanged: hide the
-					// offer and check again.
+					// changed, even with the list unchanged: check again.
 					a.forgetOperators()
 				}
 				return err

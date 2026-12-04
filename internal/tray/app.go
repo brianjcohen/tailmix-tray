@@ -253,14 +253,16 @@ func (a *App) offerGrant(ops []string) bool {
 	return c.known && !c.is
 }
 
-// forgetOperators drops the answer, so no offer shows until the next
-// update has checked tailmixd's operator list from the start, even if it
-// has not changed. It is for after a grant attempt.
+// forgetOperators makes the next update check tailmixd's operator list
+// from the start, even if it has not changed, as after a grant attempt.
+// Any check already running is discarded. The answer on show stays until
+// the new one comes: a grant that worked changes the list, which drops it.
 func (a *App) forgetOperators() {
 	c := &a.ops
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.stale, c.known = true, false
+	c.stale = true
+	c.gen++
 	if c.timer != nil {
 		c.timer.Stop()
 		c.timer = nil
