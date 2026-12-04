@@ -1,0 +1,221 @@
+//go:build ((linux || freebsd || openbsd || netbsd) && !android) || (darwin && !ios) || windows
+
+// Package tray runs the tray icon and menu for tailmixd.
+package tray
+
+import (
+	"context"
+	"reflect"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"fyne.io/systray"
+
+	"github.com/brianjcohen/tailmix-tray/internal/daemon"
+	"github.com/brianjcohen/tailmix-tray/internal/desktop"
+	"github.com/brianjcohen/tailmix-tray/internal/icon"
+	"github.com/brianjcohen/tailmix-tray/internal/model"
+)
+
+// Supported reports whether this platform has a tray.
+const Supported = true
+
+const (
+	fetchTimeout  = 10 * time.Second
+	actionTimeout = 30 * time.Second
+	maxBackoff    = 15 * time.Second
+)
+
+// Options configures an App.
+type Options struct {
+	Client *daemon.Client
+	// Style picks icon colors for the panel. macOS ignores it and uses a
+	// template icon.
+	Style icon.Style
+	Logf  func(format string, args ...any)
+
+	// Notify and OpenURL default to the desktop package's.
+	Notify  func(title, body string) error
+	OpenURL func(url string) error
+}
+
+// App is the tray. Its state is only touched by the goroutine running loop,
+// except where noted.
+type App struct {
+	client  *daemon.Client
+	style   icon.Style
+	logf    func(string, ...any)
+	notify  func(string, string) error
+	openURL func(string) error
+
+	ctx      context.Context
+	refresh  chan struct{}
+	stop     chan struct{}
+	stopOnce sync.Once
+	// dirty forces the next update to redraw the menu: set after a failed
+	// action, which some tray hosts show as a toggled checkbox.
+	dirty atomic.Bool
+
+	shown      bool
+	view       model.View
+	menuCancel context.CancelFunc
+}
+
+func New(opts Options) *App {
+	a := &App{
+		client:  opts.Client,
+		style:   opts.Style,
+		logf:    opts.Logf,
+		notify:  opts.Notify,
+		openURL: opts.OpenURL,
+		refresh: make(chan struct{}, 1),
+		stop:    make(chan struct{}),
+	}
+	if a.logf == nil {
+		a.logf = func(string, ...any) {}
+	}
+	if a.notify == nil {
+		a.notify = desktop.Notify
+	}
+	if a.openURL == nil {
+		a.openURL = desktop.OpenURL
+	}
+	return a
+}
+
+// Run shows the tray until Quit is called or ctx is done. Call it from the
+// main goroutine: macOS requires its event loop there.
+func (a *App) Run(ctx context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	a.ctx = ctx
+	go func() {
+		select {
+		case <-ctx.Done():
+			a.Quit()
+		case <-a.stop:
+		}
+	}()
+
+	setIdentity()
+	setIcon(model.Icon{Glyph: model.Offline}, a.style)
+	systray.SetTooltip("tailmix")
+	runPlatform(func() {
+		go a.watch(ctx)
+		go a.loop(ctx)
+	}, a.stop)
+}
+
+// Quit removes the tray and makes Run return. It is safe to call from any
+// goroutine, more than once.
+func (a *App) Quit() {
+	a.stopOnce.Do(func() { close(a.stop) })
+}
+
+// poke asks loop to refresh. It never blocks; refreshes coalesce.
+func (a *App) poke() {
+	select {
+	case a.refresh <- struct{}{}:
+	default:
+	}
+}
+
+// watch follows tailmixd's change notifications, reconnecting with backoff
+// whenever the stream ends, as it does when tailmixd restarts.
+func (a *App) watch(ctx context.Context) {
+	backoff := time.Second
+	lastErr := ""
+	for {
+		connected := false
+		err := a.client.Watch(ctx, func() {
+			connected = true
+			a.poke()
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		if msg := err.Error(); msg != lastErr {
+			a.logf("%s", msg)
+			lastErr = msg
+		}
+		if connected {
+			backoff = time.Second
+			lastErr = ""
+		}
+		a.poke()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(2*backoff, maxBackoff)
+	}
+}
+
+func (a *App) loop(ctx context.Context) {
+	a.update(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.refresh:
+			a.update(ctx)
+		}
+	}
+}
+
+// update fetches tailmixd's state and shows it.
+func (a *App) update(ctx context.Context) {
+	fctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	st, err := a.client.Status(fctx)
+	var exits *daemon.ExitNodes
+	if err == nil && st.State == "up" {
+		if e, eerr := a.client.ExitNodes(fctx); eerr == nil {
+			exits = &e
+		} else if ctx.Err() == nil {
+			a.logf("list exit nodes: %v", eerr)
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	a.show(model.Build(st, exits, err))
+}
+
+func (a *App) show(v model.View) {
+	force := a.dirty.Swap(false)
+	if a.shown && !force && reflect.DeepEqual(v, a.view) {
+		return
+	}
+	if !a.shown || v.Icon != a.view.Icon {
+		setIcon(v.Icon, a.style)
+	}
+	if !a.shown || v.Tooltip != a.view.Tooltip {
+		systray.SetTooltip(v.Tooltip)
+	}
+	menuOf := func(v model.View) model.View { v.Icon, v.Tooltip = model.Icon{}, ""; return v }
+	if !a.shown || force || !reflect.DeepEqual(menuOf(v), menuOf(a.view)) {
+		a.renderMenu(v)
+	}
+	a.view, a.shown = v, true
+}
+
+// act runs an action from the menu in the background, reports a failure as
+// a notification, and refreshes either way. tailmixd's change notification
+// usually refreshes the menu first.
+func (a *App) act(what string, fn func(ctx context.Context) error) {
+	go func() {
+		ctx, cancel := context.WithTimeout(a.ctx, actionTimeout)
+		defer cancel()
+		if err := fn(ctx); err != nil && a.ctx.Err() == nil {
+			a.logf("%s: %v", what, err)
+			a.dirty.Store(true)
+			if nerr := a.notify("tailmix: could not "+what, err.Error()); nerr != nil {
+				a.logf("notify: %v", nerr)
+			}
+		}
+		a.poke()
+	}()
+}

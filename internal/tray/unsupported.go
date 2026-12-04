@@ -1,0 +1,28 @@
+//go:build !(((linux || freebsd || openbsd || netbsd) && !android) || (darwin && !ios) || windows)
+
+// Package tray runs the tray icon and menu for tailmixd.
+package tray
+
+import (
+	"context"
+
+	"github.com/brianjcohen/tailmix-tray/internal/daemon"
+	"github.com/brianjcohen/tailmix-tray/internal/icon"
+)
+
+// Supported reports whether this platform has a tray.
+const Supported = false
+
+type Options struct {
+	Client  *daemon.Client
+	Style   icon.Style
+	Logf    func(format string, args ...any)
+	Notify  func(title, body string) error
+	OpenURL func(url string) error
+}
+
+type App struct{}
+
+func New(Options) *App           { return &App{} }
+func (*App) Run(context.Context) {}
+func (*App) Quit()               {}
