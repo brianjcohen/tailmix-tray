@@ -77,6 +77,11 @@ type App struct {
 	// granting is set while a password prompt from GrantControl is open.
 	granting atomic.Bool
 
+	// opsKey and opsResult cache isOperator: resolving names can mean
+	// slow directory lookups, and the list rarely changes.
+	opsCached  bool
+	opsKey     string
+	opsResult  bool
 	shown      bool
 	view       model.View
 	menuCancel context.CancelFunc
@@ -104,8 +109,13 @@ func New(opts Options) *App {
 		a.openURL = desktop.OpenURL
 	}
 	a.resolve = daemon.SystemResolver
-	if opts.Resolver != nil {
-		a.resolve = *opts.Resolver
+	if r := opts.Resolver; r != nil {
+		if r.UserID != nil {
+			a.resolve.UserID = r.UserID
+		}
+		if r.GroupID != nil {
+			a.resolve.GroupID = r.GroupID
+		}
 	}
 	return a
 }
@@ -192,6 +202,16 @@ func (a *App) loop(ctx context.Context) {
 	}
 }
 
+// isOperator reports whether the account is in tailmixd's operator list,
+// resolving names only when the list has changed since the last call.
+func (a *App) isOperator(ops []string) bool {
+	key := strings.Join(ops, "\x00")
+	if !a.opsCached || a.opsKey != key {
+		a.opsKey, a.opsResult, a.opsCached = key, daemon.IsOperator(ops, *a.account, a.resolve), true
+	}
+	return a.opsResult
+}
+
 // update fetches tailmixd's state and shows it.
 func (a *App) update(ctx context.Context) {
 	fctx, cancel := context.WithTimeout(ctx, fetchTimeout)
@@ -214,7 +234,7 @@ func (a *App) update(ctx context.Context) {
 	v := model.Build(st, exits, err)
 	if err == nil && a.account != nil && a.grant != nil {
 		// On failure, assume control: offering it again would only nag.
-		if ops, oerr := a.client.Operators(fctx); oerr == nil && !daemon.IsOperator(ops, *a.account, a.resolve) {
+		if ops, oerr := a.client.Operators(fctx); oerr == nil && !a.isOperator(ops) {
 			v.GrantControl = a.account.Name
 		}
 	}

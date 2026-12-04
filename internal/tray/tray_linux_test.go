@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -169,17 +168,25 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 	go srv.Serve(ln)
 	defer srv.Close()
 
-	notes := make(chan string, 4)
+	// Every notification is kept, so none can go unchecked.
+	var notesMu sync.Mutex
+	var notes []string
+	takeNotes := func() []string {
+		notesMu.Lock()
+		defer notesMu.Unlock()
+		taken := notes
+		notes = nil
+		return taken
+	}
 	var grants atomic.Int32
 	app := New(Options{
 		Client: daemon.New(daemon.Dialer(sock)),
 		Style:  icon.ForDarkPanel,
 		Logf:   t.Logf,
 		Notify: func(title, body string) error {
-			select { // Never block the tray on a full channel.
-			case notes <- title + ": " + body:
-			default:
-			}
+			notesMu.Lock()
+			defer notesMu.Unlock()
+			notes = append(notes, title+": "+body)
 			return nil
 		},
 		Account: &daemon.Account{Name: "alex", UID: 1000, GIDs: []uint32{1000}},
@@ -303,21 +310,18 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 		t.Error("icon did not change back when the exit node was cleared")
 	}
 
-	var note string
+	var got []string
 	clickUntil("Disconnect all", func() bool {
-		select {
-		case note = <-notes:
-			return true
-		default:
-			return false
-		}
+		got = append(got, takeNotes()...)
+		return len(got) > 0
 	})
-	if !strings.Contains(note, "require root or an operator") {
-		t.Errorf("notification %q does not explain the failure", note)
+	if !strings.Contains(got[0], "require root or an operator") {
+		t.Errorf("notification %q does not explain the failure", got[0])
 	}
+	// Retried clicks may each notify; nothing else may.
 	drainDisconnectNotes := func() {
-		for len(notes) > 0 {
-			if note := <-notes; !strings.Contains(note, "could not disconnect") {
+		for _, note := range takeNotes() {
+			if !strings.Contains(note, "could not disconnect") {
 				t.Errorf("unexpected notification %q", note)
 			}
 		}
@@ -334,9 +338,17 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 	drainDisconnectNotes()
 
 	fake.mu.Lock()
-	calls := strings.Join(slices.Compact(slices.Clone(fake.calls)), ", ")
+	var kept []string
+	for i, c := range fake.calls {
+		if c == "POST /v1/down" && i > 0 && fake.calls[i-1] == c {
+			continue
+		}
+		kept = append(kept, c)
+	}
+	calls := strings.Join(kept, ", ")
 	fake.mu.Unlock()
-	// A retried click can repeat a call, so compare runs of calls.
+	// A click retried because its menu item went stale can repeat only the
+	// refused down call: the others are confirmed before moving on.
 	if want := "PUT /v1/exit-node, DELETE /v1/exit-node, POST /v1/down"; calls != want {
 		t.Errorf("daemon calls = %s, want %s", calls, want)
 	}

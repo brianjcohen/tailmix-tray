@@ -60,8 +60,14 @@ anything changes. If tailmixd stops, it waits and reconnects.
 ## Install
 
 ```sh
-go install github.com/brianjcohen/tailmix-tray/cmd/tailmix-tray@latest
+CGO_ENABLED=0 go install github.com/brianjcohen/tailmix-tray/cmd/tailmix-tray@latest
 ```
+
+`CGO_ENABLED=0` makes the tray look up users and groups the way tailmix's
+release builds do, from `/etc/passwd` and `/etc/group` only. A cgo build would
+also consult NSS sources such as LDAP or SSSD, and could then disagree with
+tailmixd about whether you are an operator. (On macOS the tray needs cgo for
+the menu bar, so leave it out there.)
 
 To start it when you log in, copy `packaging/tailmix-tray.desktop` to
 `~/.config/autostart/`. If `tailmix-tray` is not on your session's `PATH`, as

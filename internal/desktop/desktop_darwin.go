@@ -24,6 +24,11 @@ func RunAsAdmin(ctx context.Context, path string, args ...string) error {
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
+	if err == nil {
+		// It finished, even if the time limit passed meanwhile: once
+		// authorized, the root program ignores the stop signal.
+		return nil
+	}
 	if ctxErr := promptContextErr(ctx); ctxErr != nil {
 		return ctxErr
 	}
