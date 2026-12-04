@@ -24,21 +24,18 @@ func RunAsAdmin(ctx context.Context, path string, args ...string) error {
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
-	if err == nil {
-		// It finished, even if the time limit passed meanwhile: once
-		// authorized, the root program ignores the stop signal.
+	if cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		// It finished, even if the time limit passed meanwhile and Wait
+		// reports that.
 		return nil
 	}
 	if ctxErr := promptContextErr(ctx); ctxErr != nil {
 		return ctxErr
 	}
-	if err != nil {
-		if strings.Contains(string(out), "(-128)") { // User canceled.
-			return ErrCanceled
-		}
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	if strings.Contains(string(out), "(-128)") { // User canceled.
+		return ErrCanceled
 	}
-	return nil
+	return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 }
 
 func shellQuote(s string) string {

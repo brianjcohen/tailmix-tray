@@ -6,6 +6,7 @@ package tray
 import (
 	"context"
 	"errors"
+	"os/user"
 	"reflect"
 	"strings"
 	"sync"
@@ -203,13 +204,32 @@ func (a *App) loop(ctx context.Context) {
 }
 
 // isOperator reports whether the account is in tailmixd's operator list,
-// resolving names only when the list has changed since the last call.
+// resolving names only when the list has changed since the last call. An
+// answer that a failed lookup may have changed is not kept, so the next
+// call tries again; "no such user" or "no such group" is an answer.
 func (a *App) isOperator(ops []string) bool {
 	key := strings.Join(ops, "\x00")
-	if !a.opsCached || a.opsKey != key {
-		a.opsKey, a.opsResult, a.opsCached = key, daemon.IsOperator(ops, *a.account, a.resolve), true
+	if a.opsCached && a.opsKey == key {
+		return a.opsResult
 	}
-	return a.opsResult
+	transient := false
+	check := func(lookup func(string) (string, error)) func(string) (string, error) {
+		return func(name string) (string, error) {
+			id, err := lookup(name)
+			var noUser user.UnknownUserError
+			var noGroup user.UnknownGroupError
+			if err != nil && !errors.As(err, &noUser) && !errors.As(err, &noGroup) {
+				transient = true
+			}
+			return id, err
+		}
+	}
+	result := daemon.IsOperator(ops, *a.account, daemon.Resolver{
+		UserID:  check(a.resolve.UserID),
+		GroupID: check(a.resolve.GroupID),
+	})
+	a.opsKey, a.opsResult, a.opsCached = key, result, !transient
+	return result
 }
 
 // update fetches tailmixd's state and shows it.

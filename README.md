@@ -106,8 +106,12 @@ The tray is a freedesktop.org StatusNotifierItem, with its menu over
 | sway, Hyprland and others with waybar | Enable waybar's `tray` module |
 | i3bar and other XEmbed-only trays | Run [snixembed](https://git.sr.ht/~steef/snixembed) to bridge |
 
-The tray re-registers whenever a tray host starts, so starting it before the
-panel, or restarting the panel, is fine.
+The tray re-registers when a tray host starts, so starting it before the
+panel is fine. Restarting the panel may lose the icon until the tray restarts,
+because of a bug in the tray library
+([fyne-io/systray#131](https://github.com/fyne-io/systray/issues/131),
+fix pending in [#132](https://github.com/fyne-io/systray/pull/132)); it shows
+most often after suspend and resume with waybar.
 
 Notifications go through `org.freedesktop.Notifications`, which every major
 desktop and most notification daemons provide. Login pages open with
@@ -148,7 +152,9 @@ go test ./...
 `internal/tray` has an end-to-end test that runs the tray on a private D-Bus
 session against a fake tailmixd and clicks its menu items. It needs
 `dbus-daemon` and is skipped under `-race`, because the tray library
-(`fyne.io/systray` v1.12.2) has a harmless data race on its menu version.
+(`fyne.io/systray` v1.12.2) has a harmless data race on its menu version,
+fixed by [fyne-io/systray#141](https://github.com/fyne-io/systray/pull/141),
+which is not merged yet.
 
 The code is laid out as:
 

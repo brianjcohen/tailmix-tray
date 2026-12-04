@@ -267,20 +267,33 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 			menu.Call("com.canonical.dbusmenu.Event", 0, n.ID, "clicked", dbus.MakeVariant(int32(0)), uint32(0))
 		}
 	}
-	// clickUntil clicks label until done reports its effect.
+	// reached counts what clicks set off: daemon calls and grant prompts.
+	reached := func() int {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return len(fake.calls) + int(grants.Load())
+	}
+	// clickUntil clicks label until done reports its effect. It clicks
+	// again only if a click reached nothing within half a second, which
+	// happens when a redraw made its item stale, so a slow click is never
+	// repeated.
 	clickUntil := func(label string, done func() bool) {
 		t.Helper()
 		deadline := time.Now().Add(10 * time.Second)
 		for {
+			before := reached()
 			tryClick(label)
-			for range 25 {
+			for i := 0; ; i++ {
 				if done() {
 					return
 				}
+				if time.Now().After(deadline) {
+					t.Fatalf("clicking %q had no effect", label)
+				}
+				if i >= 25 && reached() == before {
+					break // Lost; click again.
+				}
 				time.Sleep(20 * time.Millisecond)
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("clicking %q had no effect", label)
 			}
 		}
 	}
@@ -315,40 +328,24 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 		got = append(got, takeNotes()...)
 		return len(got) > 0
 	})
-	if !strings.Contains(got[0], "require root or an operator") {
-		t.Errorf("notification %q does not explain the failure", got[0])
+	if len(got) != 1 || !strings.Contains(got[0], "require root or an operator") {
+		t.Errorf("notifications = %q, want one explaining the failure", got)
 	}
-	// Retried clicks may each notify; nothing else may.
-	drainDisconnectNotes := func() {
-		for _, note := range takeNotes() {
-			if !strings.Contains(note, "could not disconnect") {
-				t.Errorf("unexpected notification %q", note)
-			}
+	noMoreNotes := func() {
+		t.Helper()
+		if extra := takeNotes(); len(extra) > 0 {
+			t.Errorf("unexpected notifications %q", extra)
 		}
 	}
-	drainDisconnectNotes()
 
 	// Not an operator: the menu offers to make the user one. Canceling the
 	// password prompt is silent; once granted, the offer goes away.
 	const grant = "Allow alex to control tailmix…"
 	clickUntil(grant, func() bool { return grants.Load() >= 1 })
 	clickUntil(grant, func() bool { return !hasItem(grant) })
-	// A late notice from a retried "Disconnect all" click is fine; any
-	// other, such as for the canceled prompt, is not.
-	drainDisconnectNotes()
-
 	fake.mu.Lock()
-	var kept []string
-	for i, c := range fake.calls {
-		if c == "POST /v1/down" && i > 0 && fake.calls[i-1] == c {
-			continue
-		}
-		kept = append(kept, c)
-	}
-	calls := strings.Join(kept, ", ")
+	calls := strings.Join(fake.calls, ", ")
 	fake.mu.Unlock()
-	// A click retried because its menu item went stale can repeat only the
-	// refused down call: the others are confirmed before moving on.
 	if want := "PUT /v1/exit-node, DELETE /v1/exit-node, POST /v1/down"; calls != want {
 		t.Errorf("daemon calls = %s, want %s", calls, want)
 	}
@@ -368,6 +365,9 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 		}
 		select {
 		case <-done:
+			// Canceling the prompt, or anything else, must not have
+			// notified, even late.
+			noMoreNotes()
 			return
 		case <-deadline:
 			t.Fatal("Run did not return after Quit")

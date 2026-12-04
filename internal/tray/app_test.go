@@ -4,6 +4,7 @@ package tray
 
 import (
 	"errors"
+	"os/user"
 	"testing"
 
 	"github.com/brianjcohen/tailmix-tray/internal/daemon"
@@ -16,10 +17,13 @@ func TestIsOperatorResolvesOncePerList(t *testing.T) {
 		// Only UserID is set: GroupID must fall back, not be nil.
 		Resolver: &daemon.Resolver{UserID: func(name string) (string, error) {
 			lookups++
-			if name == "alex" {
+			switch name {
+			case "alex":
 				return "1000", nil
+			case "flaky":
+				return "", errors.New("directory server timed out")
 			}
-			return "", errors.New("no such user")
+			return "", user.UnknownUserError(name)
 		}},
 	})
 	if a.resolve.GroupID == nil {
@@ -38,6 +42,13 @@ func TestIsOperatorResolvesOncePerList(t *testing.T) {
 	}
 	if a.isOperator(nil) {
 		t.Fatal("empty list admits alex")
+	}
+	// A transient failure is not remembered: each call looks again.
+	before := lookups
+	a.isOperator([]string{"flaky"})
+	a.isOperator([]string{"flaky"})
+	if lookups-before != 2 {
+		t.Fatalf("%d lookups after a transient failure, want 2", lookups-before)
 	}
 
 	root := New(Options{Account: &daemon.Account{Name: "root", UID: 0}})
