@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -168,7 +169,7 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 	defer srv.Close()
 
 	notes := make(chan string, 4)
-	grants := make(chan struct{}, 4)
+	var grants atomic.Int32
 	app := New(Options{
 		Client:  daemon.New(daemon.Dialer(sock)),
 		Style:   icon.ForDarkPanel,
@@ -176,8 +177,7 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 		Notify:  func(title, body string) error { notes <- title + ": " + body; return nil },
 		Account: &daemon.Account{Name: "alex", UID: "1000"},
 		GrantControl: func(context.Context) error {
-			grants <- struct{}{}
-			if len(grants) == 1 {
+			if grants.Add(1) == 1 {
 				return desktop.ErrCanceled // The first time, the user cancels.
 			}
 			fake.mu.Lock()
@@ -299,27 +299,27 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 	if !strings.Contains(note, "require root or an operator") {
 		t.Errorf("notification %q does not explain the failure", note)
 	}
-	// Let a retried click's notification arrive, then drop it.
-	time.Sleep(300 * time.Millisecond)
-	for len(notes) > 0 {
-		<-notes
-	}
 
 	// Not an operator: the menu offers to make the user one. Canceling the
 	// password prompt is silent; once granted, the offer goes away.
 	const grant = "Allow alex to control tailmix…"
-	clickUntil(grant, func() bool { return len(grants) >= 1 })
+	clickUntil(grant, func() bool { return grants.Load() >= 1 })
 	clickUntil(grant, func() bool { return !hasItem(grant) })
-	select {
-	case note := <-notes:
-		t.Errorf("unexpected notification %q", note)
-	default:
+	// Retried "Disconnect all" clicks may each have notified; anything
+	// else is unexpected.
+	for len(notes) > 0 {
+		if note := <-notes; !strings.Contains(note, "could not disconnect") {
+			t.Errorf("unexpected notification %q", note)
+		}
 	}
 
 	fake.mu.Lock()
 	calls := strings.Join(fake.calls, ", ")
 	fake.mu.Unlock()
-	if want := "PUT /v1/exit-node, DELETE /v1/exit-node, POST /v1/down"; !strings.HasPrefix(calls, want) {
+	// A click retried because its menu item went stale may repeat the down
+	// call, and only that.
+	if want := "PUT /v1/exit-node, DELETE /v1/exit-node, POST /v1/down"; !strings.HasPrefix(calls, want) ||
+		strings.Trim(strings.ReplaceAll(strings.TrimPrefix(calls, want), "POST /v1/down", ""), ", ") != "" {
 		t.Errorf("daemon calls = %s, want %s", calls, want)
 	}
 

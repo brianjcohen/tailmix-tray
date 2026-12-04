@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -14,10 +15,25 @@ type Account struct {
 	GroupNames []string
 }
 
+// sameID compares two numeric IDs as numbers, as tailmixd parses them, so
+// that "01000" matches "1000".
+func sameID(a, b string) bool {
+	x, err := strconv.ParseUint(strings.TrimSpace(a), 10, 32)
+	if err != nil {
+		return false
+	}
+	y, err := strconv.ParseUint(strings.TrimSpace(b), 10, 32)
+	return err == nil && x == y
+}
+
 // IsOperator reports whether tailmixd's operator list includes account,
 // matching entries the way tailmixd does: a bare user name, "uid:N",
 // "gid:N" or "group:NAME", the last two by group membership. Root is always
 // allowed.
+//
+// It judges groups from the user database. tailmixd on macOS uses the
+// connecting process's groups instead, which differ until the user logs in
+// again after a group change; then the two can briefly disagree.
 func IsOperator(operators []string, account Account) bool {
 	if account.UID == "0" {
 		return true
@@ -33,11 +49,11 @@ func IsOperator(operators []string, account Account) bool {
 				return true
 			}
 		case "uid":
-			if value == account.UID {
+			if sameID(value, account.UID) {
 				return true
 			}
 		case "gid":
-			if slices.Contains(account.GroupIDs, value) {
+			if slices.ContainsFunc(account.GroupIDs, func(gid string) bool { return sameID(value, gid) }) {
 				return true
 			}
 		case "group":

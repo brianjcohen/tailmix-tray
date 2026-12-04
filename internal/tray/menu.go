@@ -7,6 +7,7 @@ import (
 
 	"fyne.io/systray"
 
+	"github.com/brianjcohen/tailmix-tray/internal/desktop"
 	"github.com/brianjcohen/tailmix-tray/internal/model"
 )
 
@@ -20,7 +21,9 @@ func (a *App) renderMenu(v model.View) {
 	a.menuCancel = cancel
 	systray.ResetMenu()
 
-	info := func(title string) { systray.AddMenuItem(title, "").Disable() }
+	// Text from tailmixd or the system goes through desktop.MenuLabel
+	// (as label), which escapes the platform's mnemonic marker.
+	info := func(title string) { systray.AddMenuItem(label(title), "").Disable() }
 	info(v.Headline)
 	if v.ExitLine != "" {
 		info(v.ExitLine)
@@ -34,7 +37,7 @@ func (a *App) renderMenu(v model.View) {
 			systray.AddSeparator()
 		}
 		for _, p := range v.Profiles {
-			a.profileMenu(ctx, systray.AddMenuItem(p.Label, ""), p)
+			a.profileMenu(ctx, systray.AddMenuItem(label(p.Label), ""), p)
 		}
 		if v.Up {
 			systray.AddSeparator()
@@ -54,9 +57,16 @@ func (a *App) renderMenu(v model.View) {
 
 	if v.GrantControl != "" {
 		systray.AddSeparator()
-		a.onClick(ctx, systray.AddMenuItem("Allow "+v.GrantControl+" to control tailmix…",
+		a.onClick(ctx, systray.AddMenuItem(label("Allow "+v.GrantControl+" to control tailmix…"),
 			"Make this user a tailmix operator; needs an administrator password once"), func() {
-			a.act("make "+v.GrantControl+" a tailmix operator", a.grant)
+			// One password prompt at a time, however often it is clicked.
+			if !a.granting.CompareAndSwap(false, true) {
+				return
+			}
+			a.actFor("make "+v.GrantControl+" a tailmix operator", grantTimeout, func(ctx context.Context) error {
+				defer a.granting.Store(false)
+				return a.grant(ctx)
+			})
 		})
 	}
 
@@ -66,10 +76,10 @@ func (a *App) renderMenu(v model.View) {
 
 func (a *App) profileMenu(ctx context.Context, item *systray.MenuItem, p model.ProfileView) {
 	for _, d := range p.Details {
-		item.AddSubMenuItem(d, "").Disable()
+		item.AddSubMenuItem(label(d), "").Disable()
 	}
 	if p.Error != "" {
-		item.AddSubMenuItem("Error: "+p.Error, "").Disable()
+		item.AddSubMenuItem(label("Error: "+p.Error), "").Disable()
 	}
 	if p.LoginURL != "" {
 		url := p.LoginURL
@@ -112,7 +122,7 @@ func (a *App) exitMenu(ctx context.Context, item *systray.MenuItem, m model.Exit
 	for _, g := range m.Groups {
 		parent := item
 		if len(m.Groups) > 1 {
-			parent = item.AddSubMenuItem(g.Profile, "")
+			parent = item.AddSubMenuItem(label(g.Profile), "")
 		} else {
 			item.AddSeparator()
 		}
@@ -120,7 +130,7 @@ func (a *App) exitMenu(ctx context.Context, item *systray.MenuItem, m model.Exit
 			a.exitChoice(ctx, parent, n)
 		}
 		for _, c := range g.Countries {
-			country := parent.AddSubMenuItem(c.Name, "")
+			country := parent.AddSubMenuItem(label(c.Name), "")
 			for _, n := range c.Nodes {
 				a.exitChoice(ctx, country, n)
 			}
@@ -129,7 +139,7 @@ func (a *App) exitMenu(ctx context.Context, item *systray.MenuItem, m model.Exit
 }
 
 func (a *App) exitChoice(ctx context.Context, parent *systray.MenuItem, n model.ExitChoice) {
-	item := parent.AddSubMenuItemCheckbox(n.Label, "", n.Checked)
+	item := parent.AddSubMenuItemCheckbox(label(n.Label), "", n.Checked)
 	if !n.Online && !n.Checked {
 		item.Disable()
 		return
@@ -140,6 +150,8 @@ func (a *App) exitChoice(ctx context.Context, parent *systray.MenuItem, n model.
 		}))
 	})
 }
+
+func label(text string) string { return desktop.MenuLabel(text) }
 
 // redrawAfter wraps a checkbox's action so that the menu is redrawn after it
 // even if nothing changed: some hosts toggle a checkbox themselves when it

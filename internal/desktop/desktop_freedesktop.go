@@ -32,28 +32,35 @@ func Notify(title, body string) error {
 
 // RunAsAdmin runs a program as root after the desktop's polkit agent asks
 // for an administrator's password. Every major desktop runs a polkit agent.
-func RunAsAdmin(path string, args ...string) error {
+func RunAsAdmin(ctx context.Context, path string, args ...string) error {
 	if _, err := exec.LookPath("pkexec"); err != nil {
 		return errors.New("pkexec (polkit) is not installed")
 	}
-	out, err := exec.Command("pkexec", append([]string{path}, args...)...).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "pkexec", append([]string{path}, args...)...).CombinedOutput()
+	msg := strings.TrimSpace(string(out))
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		switch exit.ExitCode() {
 		case 126: // The user dismissed the prompt.
 			return ErrCanceled
-		case 127: // Not authorized, or no polkit agent to ask.
-			return errors.New("not authorized: is a polkit authentication agent running?")
+		case 127:
+			// Not authorized, no polkit agent to ask, or the program
+			// could not be run; pkexec says which.
+			if msg == "" {
+				msg = "not authorized; is a polkit authentication agent running?"
+			}
+			return errors.New(msg)
 		}
 	}
-	if err != nil {
-		if msg := strings.TrimSpace(string(out)); msg != "" {
-			return fmt.Errorf("%w: %s", err, msg)
-		}
-		return err
+	if err != nil && msg != "" {
+		return fmt.Errorf("%w: %s", err, msg)
 	}
-	return nil
+	return err
 }
+
+// MenuLabel escapes text for a dbusmenu label, where "_" marks a keyboard
+// mnemonic.
+func MenuLabel(text string) string { return strings.ReplaceAll(text, "_", "__") }
 
 // OpenURL opens url in the user's browser.
 func OpenURL(url string) error {

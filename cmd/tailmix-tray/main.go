@@ -82,9 +82,9 @@ func main() {
 		log.Printf("find this program: %v", err)
 	} else {
 		opts.Account = account
-		opts.GrantControl = func(context.Context) error {
+		opts.GrantControl = func(ctx context.Context) error {
 			// pkexec does not pass on the environment, so pass the socket.
-			return desktop.RunAsAdmin(exe, "-socket", *socket, "-add-operator", account.Name)
+			return desktop.RunAsAdmin(ctx, exe, "-socket", *socket, "-add-operator", account.Name)
 		}
 	}
 	err = tray.New(opts).Run(ctx)
@@ -106,7 +106,8 @@ func runAddOperator(socket, user string) error {
 }
 
 // currentAccount describes the user running the tray, with the groups that
-// tailmixd matches operators against.
+// tailmixd matches operators against. If the groups cannot be listed, it
+// returns the account without them: name and ID still match.
 func currentAccount() (*daemon.Account, error) {
 	u, err := user.Current()
 	if err != nil {
@@ -114,7 +115,7 @@ func currentAccount() (*daemon.Account, error) {
 	}
 	gids, err := u.GroupIds()
 	if err != nil {
-		return nil, err
+		log.Printf("list the current user's groups: %v", err)
 	}
 	account := &daemon.Account{Name: u.Username, UID: u.Uid, GroupIDs: gids}
 	for _, gid := range gids {

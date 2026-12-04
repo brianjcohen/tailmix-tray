@@ -26,7 +26,9 @@ const Supported = true
 const (
 	fetchTimeout  = 10 * time.Second
 	actionTimeout = 30 * time.Second
-	maxBackoff    = 15 * time.Second
+	// grantTimeout is long because it includes typing a password.
+	grantTimeout = 5 * time.Minute
+	maxBackoff   = 15 * time.Second
 )
 
 // Options configures an App.
@@ -68,6 +70,8 @@ type App struct {
 	// action and after any checkbox action, since some tray hosts toggle a
 	// clicked checkbox themselves.
 	dirty atomic.Bool
+	// granting is set while a password prompt from GrantControl is open.
+	granting atomic.Bool
 
 	shown      bool
 	view       model.View
@@ -231,8 +235,13 @@ func (a *App) show(v model.View) {
 // a notification, and refreshes either way. tailmixd's change notification
 // usually refreshes the menu first.
 func (a *App) act(what string, fn func(ctx context.Context) error) {
+	a.actFor(what, actionTimeout, fn)
+}
+
+// actFor is act with a given time limit.
+func (a *App) actFor(what string, timeout time.Duration, fn func(ctx context.Context) error) {
 	go func() {
-		ctx, cancel := context.WithTimeout(a.ctx, actionTimeout)
+		ctx, cancel := context.WithTimeout(a.ctx, timeout)
 		defer cancel()
 		err := fn(ctx)
 		if errors.Is(err, desktop.ErrCanceled) {

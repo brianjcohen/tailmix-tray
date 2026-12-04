@@ -3,6 +3,7 @@
 package desktop
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -11,13 +12,13 @@ import (
 
 // RunAsAdmin runs a program as root after macOS asks for an administrator's
 // password.
-func RunAsAdmin(path string, args ...string) error {
+func RunAsAdmin(ctx context.Context, path string, args ...string) error {
 	shell := shellQuote(path)
 	for _, a := range args {
 		shell += " " + shellQuote(a)
 	}
 	script := "do shell script " + strconv.Quote(shell) + " with administrator privileges"
-	out, err := exec.Command("osascript", "-e", script).CombinedOutput()
+	out, err := exec.CommandContext(ctx, "osascript", "-e", script).CombinedOutput()
 	if err != nil {
 		if strings.Contains(string(out), "(-128)") { // User canceled.
 			return ErrCanceled
@@ -36,6 +37,9 @@ func Notify(title, body string) error {
 	script := "display notification " + strconv.Quote(body) + " with title " + strconv.Quote(title)
 	return exec.Command("osascript", "-e", script).Run()
 }
+
+// MenuLabel returns text unchanged: macOS menus have no mnemonics.
+func MenuLabel(text string) string { return text }
 
 // OpenURL opens url in the user's browser.
 func OpenURL(url string) error {
