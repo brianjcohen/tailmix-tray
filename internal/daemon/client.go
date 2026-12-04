@@ -81,6 +81,24 @@ func (c *Client) SetUp(ctx context.Context, up bool) error {
 	return c.do(ctx, http.MethodPost, path, nil, nil)
 }
 
+// Operators lists who may change tailmix besides root: user names, and
+// "uid:N", "gid:N" or "group:NAME" entries. Anyone may read it.
+func (c *Client) Operators(ctx context.Context) ([]string, error) {
+	var out struct {
+		Operators []string `json:"operators"`
+	}
+	err := c.do(ctx, http.MethodGet, "/v1/operators", nil, &out)
+	return out.Operators, err
+}
+
+// AddOperator lets the named user change tailmix. Only root may call it.
+func (c *Client) AddOperator(ctx context.Context, name string) error {
+	body := struct {
+		Add []string `json:"add"`
+	}{[]string{name}}
+	return c.do(ctx, http.MethodPatch, "/v1/operators", body, nil)
+}
+
 func (c *Client) do(ctx context.Context, method, path string, request, response any) error {
 	var body io.Reader
 	if request != nil {

@@ -13,6 +13,11 @@ func Notify(title, body string) error {
 	return errors.New("notifications are not implemented on Windows")
 }
 
+// RunAsAdmin is not implemented on Windows, where tailmix does not run.
+func RunAsAdmin(path string, args ...string) error {
+	return errors.New("running as administrator is not implemented on Windows")
+}
+
 // OpenURL opens url in the user's browser.
 func OpenURL(url string) error {
 	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", url)

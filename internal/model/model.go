@@ -48,6 +48,10 @@ type View struct {
 	Warnings []string
 	Profiles []ProfileView
 	Exit     ExitMenu
+	// GrantControl is set, by the tray rather than Build, when the user is
+	// neither root nor a tailmix operator: the menu then offers to make
+	// them one.
+	GrantControl string
 }
 
 // ProfileView is one profile's submenu.

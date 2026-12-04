@@ -20,16 +20,18 @@ import (
 	"github.com/godbus/dbus/v5"
 
 	"github.com/brianjcohen/tailmix-tray/internal/daemon"
+	"github.com/brianjcohen/tailmix-tray/internal/desktop"
 	"github.com/brianjcohen/tailmix-tray/internal/icon"
 )
 
 // fakeDaemon serves enough of tailmixd's control API for the tray.
 type fakeDaemon struct {
-	mu       sync.Mutex
-	selected *daemon.SelectedExitNode
-	calls    []string
-	denyDown bool
-	events   chan struct{}
+	mu        sync.Mutex
+	selected  *daemon.SelectedExitNode
+	operators []string
+	calls     []string
+	denyDown  bool
+	events    chan struct{}
 }
 
 func (f *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +59,10 @@ func (f *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}}, ExitNodes: daemon.ExitNodes{Selected: f.selected}}
 		f.mu.Unlock()
 		json.NewEncoder(w).Encode(st)
+	case "GET /v1/operators":
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		json.NewEncoder(w).Encode(map[string][]string{"operators": f.operators})
 	case "GET /v1/exit-node":
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -162,11 +168,23 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 	defer srv.Close()
 
 	notes := make(chan string, 4)
+	grants := make(chan struct{}, 4)
 	app := New(Options{
-		Client: daemon.New(daemon.Dialer(sock)),
-		Style:  icon.ForDarkPanel,
-		Logf:   t.Logf,
-		Notify: func(title, body string) error { notes <- title + ": " + body; return nil },
+		Client:  daemon.New(daemon.Dialer(sock)),
+		Style:   icon.ForDarkPanel,
+		Logf:    t.Logf,
+		Notify:  func(title, body string) error { notes <- title + ": " + body; return nil },
+		Account: &daemon.Account{Name: "alex", UID: "1000"},
+		GrantControl: func(context.Context) error {
+			grants <- struct{}{}
+			if len(grants) == 1 {
+				return desktop.ErrCanceled // The first time, the user cancels.
+			}
+			fake.mu.Lock()
+			fake.operators = []string{"alex"}
+			fake.mu.Unlock()
+			return nil
+		},
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -213,25 +231,44 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 		}
 		return fmt.Sprint(v)
 	}
-	click := func(label string) {
-		t.Helper()
+	// tryClick clicks the item labeled label, if the menu has one now. The
+	// menu is redrawn after actions, so an item's ID can go stale between
+	// reading the layout and clicking: callers use clickUntil.
+	tryClick := func(label string) {
 		var rev uint32
 		var layout []any
+		if menu.Call("com.canonical.dbusmenu.GetLayout", 0, int32(0), int32(-1), []string{}).Store(&rev, &layout) != nil {
+			return
+		}
+		if n, ok := decodeMenu(layout).find(label); ok {
+			menu.Call("com.canonical.dbusmenu.Event", 0, n.ID, "clicked", dbus.MakeVariant(int32(0)), uint32(0))
+		}
+	}
+	// clickUntil clicks label until done reports its effect.
+	clickUntil := func(label string, done func() bool) {
+		t.Helper()
 		deadline := time.Now().Add(10 * time.Second)
 		for {
-			if err := menu.Call("com.canonical.dbusmenu.GetLayout", 0, int32(0), int32(-1), []string{}).Store(&rev, &layout); err == nil {
-				if n, ok := decodeMenu(layout).find(label); ok {
-					if err := menu.Call("com.canonical.dbusmenu.Event", 0, n.ID, "clicked", dbus.MakeVariant(int32(0)), uint32(0)).Err; err != nil {
-						t.Fatal(err)
-					}
+			tryClick(label)
+			for range 25 {
+				if done() {
 					return
 				}
+				time.Sleep(20 * time.Millisecond)
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("no menu item %q", label)
+				t.Fatalf("clicking %q had no effect", label)
 			}
-			time.Sleep(20 * time.Millisecond)
 		}
+	}
+	hasItem := func(label string) bool {
+		var rev uint32
+		var layout []any
+		if menu.Call("com.canonical.dbusmenu.GetLayout", 0, int32(0), int32(-1), []string{}).Store(&rev, &layout) != nil {
+			return false
+		}
+		_, found := decodeMenu(layout).find(label)
+		return found
 	}
 
 	waitTooltip("tailmix: Connected to 1 tailnet")
@@ -240,31 +277,49 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 	}
 	connected := pixmap()
 
-	click("gateway")
-	waitTooltip("tailmix: Connected to 1 tailnet\nExit node: gateway (home)")
+	const withExit = "tailmix: Connected to 1 tailnet\nExit node: gateway (home)"
+	clickUntil("gateway", func() bool { return tooltip() == withExit })
 	if pixmap() == connected {
 		t.Error("icon did not change when the exit node was selected")
 	}
-	click("None")
-	waitTooltip("tailmix: Connected to 1 tailnet")
+	clickUntil("None", func() bool { return tooltip() == "tailmix: Connected to 1 tailnet" })
 	if pixmap() != connected {
 		t.Error("icon did not change back when the exit node was cleared")
 	}
 
-	click("Disconnect all")
+	var note string
+	clickUntil("Disconnect all", func() bool {
+		select {
+		case note = <-notes:
+			return true
+		default:
+			return false
+		}
+	})
+	if !strings.Contains(note, "require root or an operator") {
+		t.Errorf("notification %q does not explain the failure", note)
+	}
+	// Let a retried click's notification arrive, then drop it.
+	time.Sleep(300 * time.Millisecond)
+	for len(notes) > 0 {
+		<-notes
+	}
+
+	// Not an operator: the menu offers to make the user one. Canceling the
+	// password prompt is silent; once granted, the offer goes away.
+	const grant = "Allow alex to control tailmix…"
+	clickUntil(grant, func() bool { return len(grants) >= 1 })
+	clickUntil(grant, func() bool { return !hasItem(grant) })
 	select {
 	case note := <-notes:
-		if !strings.Contains(note, "require root or an operator") {
-			t.Errorf("notification %q does not explain the failure", note)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("no notification for a refused action")
+		t.Errorf("unexpected notification %q", note)
+	default:
 	}
 
 	fake.mu.Lock()
 	calls := strings.Join(fake.calls, ", ")
 	fake.mu.Unlock()
-	if want := "PUT /v1/exit-node, DELETE /v1/exit-node, POST /v1/down"; calls != want {
+	if want := "PUT /v1/exit-node, DELETE /v1/exit-node, POST /v1/down"; !strings.HasPrefix(calls, want) {
 		t.Errorf("daemon calls = %s, want %s", calls, want)
 	}
 

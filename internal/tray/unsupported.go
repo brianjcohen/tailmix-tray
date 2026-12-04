@@ -14,11 +14,13 @@ import (
 const Supported = false
 
 type Options struct {
-	Client  *daemon.Client
-	Style   icon.Style
-	Logf    func(format string, args ...any)
-	Notify  func(title, body string) error
-	OpenURL func(url string) error
+	Client       *daemon.Client
+	Style        icon.Style
+	Logf         func(format string, args ...any)
+	Account      *daemon.Account
+	GrantControl func(ctx context.Context) error
+	Notify       func(title, body string) error
+	OpenURL      func(url string) error
 }
 
 type App struct{}

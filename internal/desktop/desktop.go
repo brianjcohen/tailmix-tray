@@ -3,6 +3,12 @@
 // Each platform has its own file; adding a platform means adding one.
 package desktop
 
+import "errors"
+
+// ErrCanceled is returned by RunAsAdmin when the user dismisses the
+// authentication prompt.
+var ErrCanceled = errors.New("authentication was canceled")
+
 // Theme is the panel's color scheme as far as it can be told.
 type Theme int
 

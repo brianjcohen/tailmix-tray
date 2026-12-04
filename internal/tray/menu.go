@@ -52,6 +52,14 @@ func (a *App) renderMenu(v model.View) {
 		}
 	}
 
+	if v.GrantControl != "" {
+		systray.AddSeparator()
+		a.onClick(ctx, systray.AddMenuItem("Allow "+v.GrantControl+" to control tailmix…",
+			"Make this user a tailmix operator; needs an administrator password once"), func() {
+			a.act("make "+v.GrantControl+" a tailmix operator", a.grant)
+		})
+	}
+
 	systray.AddSeparator()
 	a.onClick(ctx, systray.AddMenuItem("Quit", "Remove the tray icon; tailmix keeps running"), a.Quit)
 }

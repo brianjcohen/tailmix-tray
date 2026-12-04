@@ -3,9 +3,33 @@
 package desktop
 
 import (
+	"fmt"
 	"os/exec"
 	"strconv"
+	"strings"
 )
+
+// RunAsAdmin runs a program as root after macOS asks for an administrator's
+// password.
+func RunAsAdmin(path string, args ...string) error {
+	shell := shellQuote(path)
+	for _, a := range args {
+		shell += " " + shellQuote(a)
+	}
+	script := "do shell script " + strconv.Quote(shell) + " with administrator privileges"
+	out, err := exec.Command("osascript", "-e", script).CombinedOutput()
+	if err != nil {
+		if strings.Contains(string(out), "(-128)") { // User canceled.
+			return ErrCanceled
+		}
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
 
 // Notify shows a notification through Notification Center.
 func Notify(title, body string) error {

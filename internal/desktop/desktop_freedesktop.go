@@ -4,6 +4,8 @@ package desktop
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -26,6 +28,31 @@ func Notify(title, body string) error {
 	return obj.CallWithContext(ctx, "org.freedesktop.Notifications.Notify", 0,
 		"tailmix", uint32(0), "network-vpn", title, body,
 		[]string{}, map[string]dbus.Variant{}, int32(8000)).Err
+}
+
+// RunAsAdmin runs a program as root after the desktop's polkit agent asks
+// for an administrator's password. Every major desktop runs a polkit agent.
+func RunAsAdmin(path string, args ...string) error {
+	if _, err := exec.LookPath("pkexec"); err != nil {
+		return errors.New("pkexec (polkit) is not installed")
+	}
+	out, err := exec.Command("pkexec", append([]string{path}, args...)...).CombinedOutput()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		switch exit.ExitCode() {
+		case 126: // The user dismissed the prompt.
+			return ErrCanceled
+		case 127: // Not authorized, or no polkit agent to ask.
+			return errors.New("not authorized: is a polkit authentication agent running?")
+		}
+	}
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
 }
 
 // OpenURL opens url in the user's browser.

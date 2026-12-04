@@ -5,6 +5,7 @@ package tray
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"sync"
@@ -36,6 +37,13 @@ type Options struct {
 	Style icon.Style
 	Logf  func(format string, args ...any)
 
+	// Account is the user running the tray, to check against tailmixd's
+	// operators. Without it the tray never offers to make the user one.
+	Account *daemon.Account
+	// GrantControl makes the user a tailmix operator, typically by running
+	// this program as root with -add-operator.
+	GrantControl func(ctx context.Context) error
+
 	// Notify and OpenURL default to the desktop package's.
 	Notify  func(title, body string) error
 	OpenURL func(url string) error
@@ -49,6 +57,8 @@ type App struct {
 	logf    func(string, ...any)
 	notify  func(string, string) error
 	openURL func(string) error
+	account *daemon.Account
+	grant   func(context.Context) error
 
 	ctx      context.Context
 	refresh  chan struct{}
@@ -71,6 +81,8 @@ func New(opts Options) *App {
 		logf:    opts.Logf,
 		notify:  opts.Notify,
 		openURL: opts.OpenURL,
+		account: opts.Account,
+		grant:   opts.GrantControl,
 		refresh: make(chan struct{}, 1),
 		stop:    make(chan struct{}),
 	}
@@ -187,7 +199,14 @@ func (a *App) update(ctx context.Context) {
 	if err != nil {
 		a.logf("read status: %v", err)
 	}
-	a.show(model.Build(st, exits, err))
+	v := model.Build(st, exits, err)
+	if err == nil && a.account != nil && a.grant != nil {
+		// On failure, assume control: offering it again would only nag.
+		if ops, oerr := a.client.Operators(fctx); oerr == nil && !daemon.IsOperator(ops, *a.account) {
+			v.GrantControl = a.account.Name
+		}
+	}
+	a.show(v)
 }
 
 func (a *App) show(v model.View) {
@@ -215,7 +234,11 @@ func (a *App) act(what string, fn func(ctx context.Context) error) {
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, actionTimeout)
 		defer cancel()
-		if err := fn(ctx); err != nil && a.ctx.Err() == nil {
+		err := fn(ctx)
+		if errors.Is(err, desktop.ErrCanceled) {
+			err = nil // The user changed their mind; nothing to report.
+		}
+		if err != nil && a.ctx.Err() == nil {
 			a.logf("%s: %v", what, err)
 			a.dirty.Store(true)
 			msg := err.Error()

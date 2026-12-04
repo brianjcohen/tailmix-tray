@@ -10,9 +10,11 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"os/user"
 	"runtime"
 	"runtime/debug"
 	"syscall"
+	"time"
 
 	"github.com/brianjcohen/tailmix-tray/internal/daemon"
 	"github.com/brianjcohen/tailmix-tray/internal/desktop"
@@ -27,6 +29,7 @@ func main() {
 	socket := flag.String("socket", daemon.DefaultSocketPath(), "path of tailmixd's control socket")
 	panel := flag.String("panel", "auto", "color of the panel behind the icon: auto, dark or light")
 	showVersion := flag.Bool("version", false, "print the version and exit")
+	addOperator := flag.String("add-operator", "", "as root, make `user` a tailmix operator and exit (the tray's menu runs this through pkexec)")
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "Usage: tailmix-tray [flags]\n\nShow tailmix in the desktop's system tray.\n\nFlags:\n")
 		flag.PrintDefaults()
@@ -38,6 +41,12 @@ func main() {
 	}
 	if *showVersion {
 		fmt.Println("tailmix-tray", version())
+		return
+	}
+	if *addOperator != "" {
+		if err := runAddOperator(*socket, *addOperator); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 	if !tray.Supported {
@@ -62,14 +71,58 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err = tray.New(tray.Options{
+	opts := tray.Options{
 		Client: daemon.New(daemon.Dialer(*socket)),
 		Style:  style,
 		Logf:   log.Printf,
-	}).Run(ctx)
+	}
+	if account, err := currentAccount(); err != nil {
+		log.Printf("look up the current user: %v", err)
+	} else if exe, err := os.Executable(); err != nil {
+		log.Printf("find this program: %v", err)
+	} else {
+		opts.Account = account
+		opts.GrantControl = func(context.Context) error {
+			// pkexec does not pass on the environment, so pass the socket.
+			return desktop.RunAsAdmin(exe, "-socket", *socket, "-add-operator", account.Name)
+		}
+	}
+	err = tray.New(opts).Run(ctx)
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// runAddOperator makes user a tailmix operator. tailmixd allows it only
+// from root, so the tray runs this mode through pkexec.
+func runAddOperator(socket, user string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := daemon.New(daemon.Dialer(socket)).AddOperator(ctx, user); err != nil {
+		return fmt.Errorf("make %s a tailmix operator: %w", user, err)
+	}
+	log.Printf("%s is now a tailmix operator", user)
+	return nil
+}
+
+// currentAccount describes the user running the tray, with the groups that
+// tailmixd matches operators against.
+func currentAccount() (*daemon.Account, error) {
+	u, err := user.Current()
+	if err != nil {
+		return nil, err
+	}
+	gids, err := u.GroupIds()
+	if err != nil {
+		return nil, err
+	}
+	account := &daemon.Account{Name: u.Username, UID: u.Uid, GroupIDs: gids}
+	for _, gid := range gids {
+		if g, err := user.LookupGroupId(gid); err == nil {
+			account.GroupNames = append(account.GroupNames, g.Name)
+		}
+	}
+	return account, nil
 }
 
 func panelStyle(panel string) (icon.Style, error) {

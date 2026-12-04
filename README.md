@@ -31,6 +31,8 @@ The menu has:
   when more than one profile offers them. Location-based exit nodes, such as
   Mullvad's, are grouped by country.
 - **Disconnect all** or **Connect**: `tailmix down` or `tailmix up`.
+- **Allow *you* to control tailmix…**, when you are not a tailmix operator
+  yet (see below).
 
 It follows tailmixd's change notifications, so the menu updates as soon as
 anything changes. If tailmixd stops, it waits and reconnects.
@@ -41,7 +43,10 @@ anything changes. If tailmixd stops, it waits and reconnects.
   so the tray only refreshes about every 15 seconds.
 - A tray that supports StatusNotifierItem (see below).
 - Changing anything from the menu needs root or a tailmix operator. Showing
-  state does not. To make yourself an operator:
+  state does not. Until you are an operator, the menu has **Allow *you* to
+  control tailmix…**. It asks for an administrator's password once, through
+  polkit (`pkexec`), and then adds you. It does this by running
+  `tailmix-tray -add-operator <user>` as root. To do it by hand instead:
 
   ```sh
   sudo curl --unix-socket /var/run/tailmix/tailmixd.sock \
@@ -110,7 +115,12 @@ tailmix runs on Linux and macOS.
 - **FreeBSD, OpenBSD, NetBSD**: the tray builds, but there is no tailmixd to
   connect to.
 - **macOS**: builds with cgo, using a menu bar template icon and Notification
-  Center. It has not been tested yet.
+  Center, but it has not been tested. For a Mac, the native Swift menu bar
+  app from [tailmix#20](https://github.com/maisem/tailmix/issues/20)
+  ([jovobe/tailmix, `menu-bar-app`](https://github.com/jovobe/tailmix/tree/menu-bar-app))
+  is the better fit. [tailmix#21](https://github.com/maisem/tailmix/issues/21)
+  describes a fork of it with a redesigned menu. Both use the same control
+  API as this tray.
 - **Windows**: the tray builds, but tailmix does not run on Windows.
 
 Everything platform-specific is in a few small files, so supporting another
@@ -118,8 +128,8 @@ platform means adding to them:
 
 - `internal/daemon/dial_*.go`: how to reach tailmixd. This is the one piece
   a Windows port would need, for whatever transport tailmixd uses there.
-- `internal/desktop/desktop_*.go`: notifications, opening URLs and the panel
-  theme.
+- `internal/desktop/desktop_*.go`: notifications, opening URLs, the panel
+  theme and running a command as an administrator.
 - `internal/tray/platform_*.go`: running the tray loop and setting the icon.
 - `internal/instance/instance_*.go`: the one-tray-per-session lock.
 

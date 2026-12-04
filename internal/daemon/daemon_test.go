@@ -173,3 +173,28 @@ func TestWatch(t *testing.T) {
 		t.Fatalf("%d extra changes", len(changes))
 	}
 }
+
+func TestIsOperator(t *testing.T) {
+	me := Account{Name: "alex", UID: "1000", GroupIDs: []string{"1000", "10"}, GroupNames: []string{"alex", "wheel"}}
+	for _, test := range []struct {
+		operators []string
+		want      bool
+	}{
+		{nil, false},
+		{[]string{"sam"}, false},
+		{[]string{"sam", "alex"}, true},
+		{[]string{"uid:1000"}, true},
+		{[]string{"uid:1001"}, false},
+		{[]string{"gid:10"}, true},
+		{[]string{"group:wheel"}, true},
+		{[]string{"group:admin", "gid:20"}, false},
+		{[]string{"user:alex"}, true},
+	} {
+		if got := IsOperator(test.operators, me); got != test.want {
+			t.Errorf("IsOperator(%q) = %v, want %v", test.operators, got, test.want)
+		}
+	}
+	if !IsOperator(nil, Account{Name: "root", UID: "0"}) {
+		t.Error("root is not an operator")
+	}
+}
