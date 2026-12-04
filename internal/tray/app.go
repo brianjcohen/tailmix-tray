@@ -146,6 +146,16 @@ func (a *App) Quit() {
 	a.stopOnce.Do(func() { close(a.stop) })
 }
 
+// stopped reports whether Quit was called.
+func (a *App) stopped() bool {
+	select {
+	case <-a.stop:
+		return true
+	default:
+		return false
+	}
+}
+
 // poke asks loop to refresh. It never blocks; refreshes coalesce.
 func (a *App) poke() {
 	select {
@@ -242,8 +252,8 @@ func (a *App) offerGrant(ops []string) bool {
 	return c.known && !c.is
 }
 
-// recheckOperators checks the current list again from the start, as after
-// a grant attempt, which may have changed what the user is.
+// recheckOperators checks the last operator list again from the start, for
+// when the account's standing may have changed while the list did not.
 func (a *App) recheckOperators() {
 	c := &a.ops
 	c.mu.Lock()
@@ -280,6 +290,9 @@ func (a *App) startCheckLocked() {
 }
 
 func (a *App) checkOperator(gen int, ops []string) {
+	if a.stopped() {
+		return
+	}
 	is, sure := daemon.CheckOperator(ops, *a.account, a.resolve)
 	c := &a.ops
 	c.mu.Lock()
@@ -301,7 +314,7 @@ func (a *App) checkOperator(gen int, ops []string) {
 	c.timer = time.AfterFunc(wait, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.gen == gen {
+		if c.gen == gen && !a.stopped() {
 			c.timer = nil
 			a.startCheckLocked()
 		}
@@ -309,24 +322,22 @@ func (a *App) checkOperator(gen int, ops []string) {
 }
 
 // isOperatorNow reports whether tailmixd's operator list admits the account,
-// reading it for a few seconds until it does: a grant can land just after
-// its prompt was stopped. An unsure answer counts as no.
+// reading it for up to 5 seconds until it does: a grant can land just after
+// its prompt was stopped. It resolves names only when the list changes. An
+// unsure answer counts as no.
 func (a *App) isOperatorNow() bool {
-	deadline := time.Now().Add(5 * time.Second)
+	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Second)
+	defer cancel()
+	checked := ""
 	for {
-		ctx, cancel := context.WithTimeout(a.ctx, fetchTimeout)
-		ops, err := a.client.Operators(ctx)
-		cancel()
-		if err == nil {
+		if ops, err := a.client.Operators(ctx); err == nil && joinOps(ops) != checked {
+			checked = joinOps(ops)
 			if is, _ := daemon.CheckOperator(ops, *a.account, a.resolve); is {
 				return true
 			}
 		}
-		if time.Now().After(deadline) || a.ctx.Err() != nil {
-			return false
-		}
 		select {
-		case <-a.ctx.Done():
+		case <-ctx.Done():
 			return false
 		case <-time.After(500 * time.Millisecond):
 		}

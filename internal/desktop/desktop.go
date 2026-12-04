@@ -12,6 +12,11 @@ import (
 // authentication prompt.
 var ErrCanceled = errors.New("authentication was canceled")
 
+// ErrTimedOut reports an administrator prompt stopped by its time limit.
+// The work may still have been done, if the password was given just
+// before.
+var ErrTimedOut = errors.New("timed out waiting for an administrator's password")
+
 // promptContextErr explains why an administrator prompt stopped early, if
 // its context ended: it timed out, or the tray is quitting, which needs no
 // report.
@@ -20,7 +25,7 @@ func promptContextErr(ctx context.Context) error {
 	case nil:
 		return nil
 	case context.DeadlineExceeded:
-		return errors.New("timed out waiting for an administrator's password")
+		return ErrTimedOut
 	default:
 		return ErrCanceled
 	}

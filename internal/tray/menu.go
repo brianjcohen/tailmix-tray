@@ -66,12 +66,12 @@ func (a *App) renderMenu(v model.View) {
 			}
 			a.actFor("make "+v.GrantControl+" a tailmix operator", grantTimeout, func(ctx context.Context) error {
 				defer a.granting.Store(false)
-				// Whatever happened, the answer may have changed.
-				defer a.recheckOperators()
 				err := a.grant(ctx)
-				// A prompt stopped after the password was given, as when
-				// its time runs out, may still have done the work.
-				if err != nil && !errors.Is(err, desktop.ErrCanceled) && a.isOperatorNow() {
+				// A prompt that ran out of time after the password was
+				// given may still have done the work. If so, the list may
+				// not have changed, so check the account again.
+				if errors.Is(err, desktop.ErrTimedOut) && a.isOperatorNow() {
+					a.recheckOperators()
 					return nil
 				}
 				return err

@@ -157,7 +157,6 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 	if trayRan {
 		t.Skip("the tray library runs only once per process")
 	}
-	trayRan = true
 	if raceDetector {
 		// fyne.io/systray v1.12.2 reads its menu version in GetLayout under
 		// one lock and writes it in refresh under another, so a tray host
@@ -221,6 +220,7 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
+	trayRan = true
 	go func() { app.Run(ctx); close(done) }()
 
 	conn, err := dbus.SessionBus()
