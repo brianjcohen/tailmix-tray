@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -36,7 +37,15 @@ func RunAsAdmin(ctx context.Context, path string, args ...string) error {
 	if _, err := exec.LookPath("pkexec"); err != nil {
 		return errors.New("pkexec (polkit) is not installed")
 	}
-	out, err := exec.CommandContext(ctx, "pkexec", append([]string{path}, args...)...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, "pkexec", append([]string{path}, args...)...)
+	// Ask pkexec to stop rather than killing it, so it can withdraw its
+	// request and the polkit agent can close the password dialog.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 5 * time.Second
+	out, err := cmd.CombinedOutput()
+	if ctxErr := promptContextErr(ctx); ctxErr != nil {
+		return ctxErr
+	}
 	msg := strings.TrimSpace(string(out))
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {

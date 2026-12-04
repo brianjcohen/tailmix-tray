@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -171,11 +172,26 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 	notes := make(chan string, 4)
 	var grants atomic.Int32
 	app := New(Options{
-		Client:  daemon.New(daemon.Dialer(sock)),
-		Style:   icon.ForDarkPanel,
-		Logf:    t.Logf,
-		Notify:  func(title, body string) error { notes <- title + ": " + body; return nil },
-		Account: &daemon.Account{Name: "alex", UID: "1000"},
+		Client: daemon.New(daemon.Dialer(sock)),
+		Style:  icon.ForDarkPanel,
+		Logf:   t.Logf,
+		Notify: func(title, body string) error {
+			select { // Never block the tray on a full channel.
+			case notes <- title + ": " + body:
+			default:
+			}
+			return nil
+		},
+		Account: &daemon.Account{Name: "alex", UID: 1000, GIDs: []uint32{1000}},
+		Resolver: &daemon.Resolver{
+			UserID: func(name string) (string, error) {
+				if name == "alex" {
+					return "1000", nil
+				}
+				return "", fmt.Errorf("no user %q", name)
+			},
+			GroupID: func(name string) (string, error) { return "", fmt.Errorf("no group %q", name) },
+		},
 		GrantControl: func(context.Context) error {
 			if grants.Add(1) == 1 {
 				return desktop.ErrCanceled // The first time, the user cancels.
@@ -299,27 +315,29 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 	if !strings.Contains(note, "require root or an operator") {
 		t.Errorf("notification %q does not explain the failure", note)
 	}
+	drainDisconnectNotes := func() {
+		for len(notes) > 0 {
+			if note := <-notes; !strings.Contains(note, "could not disconnect") {
+				t.Errorf("unexpected notification %q", note)
+			}
+		}
+	}
+	drainDisconnectNotes()
 
 	// Not an operator: the menu offers to make the user one. Canceling the
 	// password prompt is silent; once granted, the offer goes away.
 	const grant = "Allow alex to control tailmix…"
 	clickUntil(grant, func() bool { return grants.Load() >= 1 })
 	clickUntil(grant, func() bool { return !hasItem(grant) })
-	// Retried "Disconnect all" clicks may each have notified; anything
-	// else is unexpected.
-	for len(notes) > 0 {
-		if note := <-notes; !strings.Contains(note, "could not disconnect") {
-			t.Errorf("unexpected notification %q", note)
-		}
-	}
+	// A late notice from a retried "Disconnect all" click is fine; any
+	// other, such as for the canceled prompt, is not.
+	drainDisconnectNotes()
 
 	fake.mu.Lock()
-	calls := strings.Join(fake.calls, ", ")
+	calls := strings.Join(slices.Compact(slices.Clone(fake.calls)), ", ")
 	fake.mu.Unlock()
-	// A click retried because its menu item went stale may repeat the down
-	// call, and only that.
-	if want := "PUT /v1/exit-node, DELETE /v1/exit-node, POST /v1/down"; !strings.HasPrefix(calls, want) ||
-		strings.Trim(strings.ReplaceAll(strings.TrimPrefix(calls, want), "POST /v1/down", ""), ", ") != "" {
+	// A retried click can repeat a call, so compare runs of calls.
+	if want := "PUT /v1/exit-node, DELETE /v1/exit-node, POST /v1/down"; calls != want {
 		t.Errorf("daemon calls = %s, want %s", calls, want)
 	}
 

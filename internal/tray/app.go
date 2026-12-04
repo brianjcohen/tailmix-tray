@@ -42,6 +42,9 @@ type Options struct {
 	// Account is the user running the tray, to check against tailmixd's
 	// operators. Without it the tray never offers to make the user one.
 	Account *daemon.Account
+	// Resolver resolves names in the operator list; it defaults to
+	// daemon.SystemResolver.
+	Resolver *daemon.Resolver
 	// GrantControl makes the user a tailmix operator, typically by running
 	// this program as root with -add-operator.
 	GrantControl func(ctx context.Context) error
@@ -60,6 +63,7 @@ type App struct {
 	notify  func(string, string) error
 	openURL func(string) error
 	account *daemon.Account
+	resolve daemon.Resolver
 	grant   func(context.Context) error
 
 	ctx      context.Context
@@ -98,6 +102,10 @@ func New(opts Options) *App {
 	}
 	if a.openURL == nil {
 		a.openURL = desktop.OpenURL
+	}
+	a.resolve = daemon.SystemResolver
+	if opts.Resolver != nil {
+		a.resolve = *opts.Resolver
 	}
 	return a
 }
@@ -206,7 +214,7 @@ func (a *App) update(ctx context.Context) {
 	v := model.Build(st, exits, err)
 	if err == nil && a.account != nil && a.grant != nil {
 		// On failure, assume control: offering it again would only nag.
-		if ops, oerr := a.client.Operators(fctx); oerr == nil && !daemon.IsOperator(ops, *a.account) {
+		if ops, oerr := a.client.Operators(fctx); oerr == nil && !daemon.IsOperator(ops, *a.account, a.resolve) {
 			v.GrantControl = a.account.Name
 		}
 	}

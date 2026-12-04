@@ -5,9 +5,11 @@ package desktop
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // RunAsAdmin runs a program as root after macOS asks for an administrator's
@@ -18,7 +20,13 @@ func RunAsAdmin(ctx context.Context, path string, args ...string) error {
 		shell += " " + shellQuote(a)
 	}
 	script := "do shell script " + strconv.Quote(shell) + " with administrator privileges"
-	out, err := exec.CommandContext(ctx, "osascript", "-e", script).CombinedOutput()
+	cmd := exec.CommandContext(ctx, "osascript", "-e", script)
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 5 * time.Second
+	out, err := cmd.CombinedOutput()
+	if ctxErr := promptContextErr(ctx); ctxErr != nil {
+		return ctxErr
+	}
 	if err != nil {
 		if strings.Contains(string(out), "(-128)") { // User canceled.
 			return ErrCanceled

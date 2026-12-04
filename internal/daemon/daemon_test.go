@@ -175,7 +175,23 @@ func TestWatch(t *testing.T) {
 }
 
 func TestIsOperator(t *testing.T) {
-	me := Account{Name: "alex", UID: "1000", GroupIDs: []string{"1000", "10"}, GroupNames: []string{"alex", "wheel"}}
+	resolve := Resolver{
+		UserID: func(name string) (string, error) {
+			ids := map[string]string{"alex": "1000", "alex-alias": "1000", "sam": "1001"}
+			if id, ok := ids[name]; ok {
+				return id, nil
+			}
+			return "", errors.New("unknown user")
+		},
+		GroupID: func(name string) (string, error) {
+			ids := map[string]string{"alex": "1000", "wheel": "10", "admin": "20"}
+			if id, ok := ids[name]; ok {
+				return id, nil
+			}
+			return "", errors.New("unknown group")
+		},
+	}
+	me := Account{Name: "alex", UID: 1000, GIDs: []uint32{1000, 10}}
 	for _, test := range []struct {
 		operators []string
 		want      bool
@@ -183,21 +199,26 @@ func TestIsOperator(t *testing.T) {
 		{nil, false},
 		{[]string{"sam"}, false},
 		{[]string{"sam", "alex"}, true},
+		{[]string{"user:alex"}, true},
+		{[]string{"alex-alias"}, true}, // another name for the same uid
 		{[]string{"uid:1000"}, true},
 		{[]string{"uid:01000"}, true},
-		{[]string{"gid:010"}, true},
-		{[]string{"uid:x"}, false},
 		{[]string{"uid:1001"}, false},
 		{[]string{"gid:10"}, true},
+		{[]string{"gid:010"}, true},
 		{[]string{"group:wheel"}, true},
+		{[]string{"group:alex"}, true}, // the primary group
 		{[]string{"group:admin", "gid:20"}, false},
-		{[]string{"user:alex"}, true},
+		// tailmixd does not trim, so these resolve to nothing there.
+		{[]string{" alex"}, false},
+		{[]string{"uid: 1000"}, false},
+		{[]string{"uid:x", "nobody-known", "bogus:1000", "uid:"}, false},
 	} {
-		if got := IsOperator(test.operators, me); got != test.want {
+		if got := IsOperator(test.operators, me, resolve); got != test.want {
 			t.Errorf("IsOperator(%q) = %v, want %v", test.operators, got, test.want)
 		}
 	}
-	if !IsOperator(nil, Account{Name: "root", UID: "0"}) {
+	if !IsOperator(nil, Account{Name: "root", UID: 0}, resolve) {
 		t.Error("root is not an operator")
 	}
 }

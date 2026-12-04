@@ -18,6 +18,7 @@ type Options struct {
 	Style        icon.Style
 	Logf         func(format string, args ...any)
 	Account      *daemon.Account
+	Resolver     *daemon.Resolver
 	GrantControl func(ctx context.Context) error
 	Notify       func(title, body string) error
 	OpenURL      func(url string) error

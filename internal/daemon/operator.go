@@ -1,63 +1,95 @@
 package daemon
 
 import (
+	"os/user"
 	"slices"
 	"strconv"
 	"strings"
 )
 
-// Account is who is asking: a user's name, ID and group IDs, and the names
-// of those groups.
+// Account is who is asking: a user's name, numeric ID and group IDs,
+// including the primary group.
 type Account struct {
-	Name       string
-	UID        string
-	GroupIDs   []string
-	GroupNames []string
+	Name string
+	UID  uint32
+	GIDs []uint32
 }
 
-// sameID compares two numeric IDs as numbers, as tailmixd parses them, so
-// that "01000" matches "1000".
-func sameID(a, b string) bool {
-	x, err := strconv.ParseUint(strings.TrimSpace(a), 10, 32)
-	if err != nil {
-		return false
-	}
-	y, err := strconv.ParseUint(strings.TrimSpace(b), 10, 32)
-	return err == nil && x == y
+// Resolver looks up the IDs of user and group names, as tailmixd does when
+// it reads its operator list.
+type Resolver struct {
+	UserID  func(name string) (string, error)
+	GroupID func(name string) (string, error)
 }
 
-// IsOperator reports whether tailmixd's operator list includes account,
-// matching entries the way tailmixd does: a bare user name, "uid:N",
-// "gid:N" or "group:NAME", the last two by group membership. Root is always
-// allowed.
+// SystemResolver resolves names through the system's user database.
+var SystemResolver = Resolver{
+	UserID: func(name string) (string, error) {
+		u, err := user.Lookup(name)
+		if err != nil {
+			return "", err
+		}
+		return u.Uid, nil
+	},
+	GroupID: func(name string) (string, error) {
+		g, err := user.LookupGroup(name)
+		if err != nil {
+			return "", err
+		}
+		return g.Gid, nil
+	},
+}
+
+// IsOperator reports whether tailmixd's operator list admits account. It
+// reads each entry exactly as tailmixd does: "NAME" or "user:NAME" names a
+// user and "uid:N" a user ID; "group:NAME" names a group and "gid:N" a
+// group ID; nothing is trimmed, and entries tailmixd cannot resolve are
+// skipped, as tailmixd skips them. Names are compared by the IDs they
+// resolve to. Root is always admitted.
 //
-// It judges groups from the user database. tailmixd on macOS uses the
-// connecting process's groups instead, which differ until the user logs in
-// again after a group change; then the two can briefly disagree.
-func IsOperator(operators []string, account Account) bool {
-	if account.UID == "0" {
+// On macOS tailmixd takes groups from the connecting process rather than the
+// user database, so the two can disagree until the user logs in again after
+// a group change.
+func IsOperator(operators []string, account Account, resolve Resolver) bool {
+	if account.UID == 0 {
 		return true
 	}
 	for _, entry := range operators {
-		kind, value, found := strings.Cut(strings.TrimSpace(entry), ":")
+		kind, value, found := strings.Cut(entry, ":")
 		if !found {
-			kind, value = "user", kind
+			kind, value = "user", entry
 		}
+		if value == "" {
+			continue
+		}
+		var id string
+		var err error
 		switch kind {
 		case "user":
-			if value == account.Name {
-				return true
-			}
+			id, err = resolve.UserID(value)
 		case "uid":
-			if sameID(value, account.UID) {
-				return true
-			}
-		case "gid":
-			if slices.ContainsFunc(account.GroupIDs, func(gid string) bool { return sameID(value, gid) }) {
-				return true
-			}
+			id = value
 		case "group":
-			if slices.Contains(account.GroupNames, value) {
+			id, err = resolve.GroupID(value)
+		case "gid":
+			id = value
+		default:
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		n, err := strconv.ParseUint(id, 10, 32)
+		if err != nil {
+			continue
+		}
+		switch kind {
+		case "user", "uid":
+			if uint32(n) == account.UID {
+				return true
+			}
+		default:
+			if slices.Contains(account.GIDs, uint32(n)) {
 				return true
 			}
 		}

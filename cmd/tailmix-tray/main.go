@@ -13,6 +13,8 @@ import (
 	"os/user"
 	"runtime"
 	"runtime/debug"
+	"slices"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -106,21 +108,28 @@ func runAddOperator(socket, user string) error {
 }
 
 // currentAccount describes the user running the tray, with the groups that
-// tailmixd matches operators against. If the groups cannot be listed, it
-// returns the account without them: name and ID still match.
+// tailmixd matches operators against. The primary group is always among
+// them, as the kernel always reports it to tailmixd; if the other groups
+// cannot be listed, it is the only one.
 func currentAccount() (*daemon.Account, error) {
 	u, err := user.Current()
 	if err != nil {
 		return nil, err
 	}
-	gids, err := u.GroupIds()
+	uid, err := strconv.ParseUint(u.Uid, 10, 32)
 	if err != nil {
-		log.Printf("list the current user's groups: %v", err)
+		return nil, fmt.Errorf("user ID %q: %w", u.Uid, err)
 	}
-	account := &daemon.Account{Name: u.Username, UID: u.Uid, GroupIDs: gids}
+	gids := []string{u.Gid}
+	if all, err := u.GroupIds(); err != nil {
+		log.Printf("list the current user's groups: %v", err)
+	} else {
+		gids = append(gids, all...)
+	}
+	account := &daemon.Account{Name: u.Username, UID: uint32(uid)}
 	for _, gid := range gids {
-		if g, err := user.LookupGroupId(gid); err == nil {
-			account.GroupNames = append(account.GroupNames, g.Name)
+		if n, err := strconv.ParseUint(gid, 10, 32); err == nil && !slices.Contains(account.GIDs, uint32(n)) {
+			account.GIDs = append(account.GIDs, uint32(n))
 		}
 	}
 	return account, nil
