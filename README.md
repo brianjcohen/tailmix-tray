@@ -107,7 +107,11 @@ The tray is a freedesktop.org StatusNotifierItem, with its menu over
 | i3bar and other XEmbed-only trays | Run [snixembed](https://git.sr.ht/~steef/snixembed) to bridge |
 
 Starting the tray before the panel is fine: it registers once the panel's
-tray host appears.
+tray host appears. It also registers again when the panel restarts, as after
+suspend and resume with some bars. (The tray library alone can lose the icon
+then: [fyne-io/systray#131](https://github.com/fyne-io/systray/issues/131).
+The tray works around it until the library's fix,
+[#132](https://github.com/fyne-io/systray/pull/132), is released.)
 
 Notifications go through `org.freedesktop.Notifications`, which every major
 desktop and most notification daemons provide. Login pages open with
