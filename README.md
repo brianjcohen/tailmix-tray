@@ -106,12 +106,8 @@ The tray is a freedesktop.org StatusNotifierItem, with its menu over
 | sway, Hyprland and others with waybar | Enable waybar's `tray` module |
 | i3bar and other XEmbed-only trays | Run [snixembed](https://git.sr.ht/~steef/snixembed) to bridge |
 
-The tray re-registers when a tray host starts, so starting it before the
-panel is fine. Restarting the panel may lose the icon until the tray restarts,
-because of a bug in the tray library
-([fyne-io/systray#131](https://github.com/fyne-io/systray/issues/131),
-fix pending in [#132](https://github.com/fyne-io/systray/pull/132)); it shows
-most often after suspend and resume with waybar.
+Starting the tray before the panel is fine: it registers once the panel's
+tray host appears.
 
 Notifications go through `org.freedesktop.Notifications`, which every major
 desktop and most notification daemons provide. Login pages open with

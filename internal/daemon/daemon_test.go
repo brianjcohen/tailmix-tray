@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -220,5 +221,34 @@ func TestIsOperator(t *testing.T) {
 	}
 	if !IsOperator(nil, Account{Name: "root", UID: 0}, resolve) {
 		t.Error("root is not an operator")
+	}
+}
+
+func TestCheckOperatorSure(t *testing.T) {
+	resolve := Resolver{
+		UserID: func(name string) (string, error) {
+			switch name {
+			case "alex":
+				return "1000", nil
+			case "gone":
+				return "", user.UnknownUserError(name)
+			}
+			return "", errors.New("directory server timed out")
+		},
+		GroupID: func(name string) (string, error) { return "", user.UnknownGroupError(name) },
+	}
+	me := Account{Name: "alex", UID: 1000}
+	for _, test := range []struct {
+		operators []string
+		is, sure  bool
+	}{
+		{[]string{"gone", "group:none"}, false, true}, // missing names are answers
+		{[]string{"ldapuser"}, false, false},          // a failed lookup is not
+		{[]string{"ldapuser", "alex"}, true, true},    // unless the user matched anyway
+	} {
+		is, sure := CheckOperator(test.operators, me, resolve)
+		if is != test.is || sure != test.sure {
+			t.Errorf("CheckOperator(%q) = %v, %v; want %v, %v", test.operators, is, sure, test.is, test.sure)
+		}
 	}
 }

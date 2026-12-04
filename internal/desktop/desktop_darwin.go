@@ -26,7 +26,9 @@ func RunAsAdmin(ctx context.Context, path string, args ...string) error {
 	out, err := cmd.CombinedOutput()
 	if cmd.ProcessState != nil && cmd.ProcessState.Success() {
 		// It finished, even if the time limit passed meanwhile and Wait
-		// reports that.
+		// reports that. Stopping osascript after the password was given
+		// does not stop the root shell, so a failure here may still have
+		// done the work; the tray checks.
 		return nil
 	}
 	if ctxErr := promptContextErr(ctx); ctxErr != nil {

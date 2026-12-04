@@ -4,6 +4,7 @@ package tray
 
 import (
 	"context"
+	"errors"
 
 	"fyne.io/systray"
 
@@ -65,7 +66,13 @@ func (a *App) renderMenu(v model.View) {
 			}
 			a.actFor("make "+v.GrantControl+" a tailmix operator", grantTimeout, func(ctx context.Context) error {
 				defer a.granting.Store(false)
-				return a.grant(ctx)
+				err := a.grant(ctx)
+				// A prompt stopped after the password was given, as when
+				// its time runs out, may still have done the work.
+				if err != nil && !errors.Is(err, desktop.ErrCanceled) && a.isOperatorNow() {
+					return nil
+				}
+				return err
 			})
 		})
 	}

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"os/user"
 	"slices"
 	"strconv"
@@ -16,7 +17,9 @@ type Account struct {
 }
 
 // Resolver looks up the IDs of user and group names, as tailmixd does when
-// it reads its operator list.
+// it reads its operator list. A name that does not exist must be reported
+// as user.UnknownUserError or user.UnknownGroupError; any other error is
+// taken as a failure that may pass.
 type Resolver struct {
 	UserID  func(name string) (string, error)
 	GroupID func(name string) (string, error)
@@ -38,6 +41,27 @@ var SystemResolver = Resolver{
 		}
 		return g.Gid, nil
 	},
+}
+
+// CheckOperator reports whether tailmixd's operator list admits account,
+// and whether that answer is sure: it is not when a lookup failed for a
+// reason that may pass, such as a directory server timing out, unless an
+// entry admitted the account anyway.
+func CheckOperator(operators []string, account Account, resolve Resolver) (is, sure bool) {
+	sure = true
+	check := func(lookup func(string) (string, error)) func(string) (string, error) {
+		return func(name string) (string, error) {
+			id, err := lookup(name)
+			var noUser user.UnknownUserError
+			var noGroup user.UnknownGroupError
+			if err != nil && !errors.As(err, &noUser) && !errors.As(err, &noGroup) {
+				sure = false
+			}
+			return id, err
+		}
+	}
+	is = IsOperator(operators, account, Resolver{UserID: check(resolve.UserID), GroupID: check(resolve.GroupID)})
+	return is, sure || is
 }
 
 // IsOperator reports whether tailmixd's operator list admits account. It

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -195,9 +196,9 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 				if name == "alex" {
 					return "1000", nil
 				}
-				return "", fmt.Errorf("no user %q", name)
+				return "", user.UnknownUserError(name)
 			},
-			GroupID: func(name string) (string, error) { return "", fmt.Errorf("no group %q", name) },
+			GroupID: func(name string) (string, error) { return "", user.UnknownGroupError(name) },
 		},
 		GrantControl: func(context.Context) error {
 			if grants.Add(1) == 1 {
@@ -257,15 +258,17 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 	// tryClick clicks the item labeled label, if the menu has one now. The
 	// menu is redrawn after actions, so an item's ID can go stale between
 	// reading the layout and clicking: callers use clickUntil.
-	tryClick := func(label string) {
+	tryClick := func(label string) bool {
 		var rev uint32
 		var layout []any
 		if menu.Call("com.canonical.dbusmenu.GetLayout", 0, int32(0), int32(-1), []string{}).Store(&rev, &layout) != nil {
-			return
+			return false
 		}
-		if n, ok := decodeMenu(layout).find(label); ok {
+		n, ok := decodeMenu(layout).find(label)
+		if ok {
 			menu.Call("com.canonical.dbusmenu.Event", 0, n.ID, "clicked", dbus.MakeVariant(int32(0)), uint32(0))
 		}
+		return ok
 	}
 	// reached counts what clicks set off: daemon calls and grant prompts.
 	reached := func() int {
@@ -274,15 +277,15 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 		return len(fake.calls) + int(grants.Load())
 	}
 	// clickUntil clicks label until done reports its effect. It clicks
-	// again only if a click reached nothing within half a second, which
-	// happens when a redraw made its item stale, so a slow click is never
-	// repeated.
+	// again only if a click reached nothing for 3 seconds: a click on an
+	// item a redraw made stale is dropped without an error, so waiting is
+	// the only way to tell it from a slow one.
 	clickUntil := func(label string, done func() bool) {
 		t.Helper()
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			before := reached()
-			tryClick(label)
+			clicked := tryClick(label)
 			for i := 0; ; i++ {
 				if done() {
 					return
@@ -290,7 +293,8 @@ func TestTrayAgainstFakeDaemon(t *testing.T) {
 				if time.Now().After(deadline) {
 					t.Fatalf("clicking %q had no effect", label)
 				}
-				if i >= 25 && reached() == before {
+				// No item yet: look again soon.
+				if !clicked && i >= 1 || i >= 150 && reached() == before {
 					break // Lost; click again.
 				}
 				time.Sleep(20 * time.Millisecond)
