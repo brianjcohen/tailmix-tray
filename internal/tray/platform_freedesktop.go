@@ -56,10 +56,11 @@ const (
 )
 
 // Registering with a tray host: how long to give a new host to export its
-// watcher, doubling between tries; and how many tries.
+// watcher, doubling between tries up to the longest; and how many tries.
 var (
-	registerWait  = time.Second
-	registerTries = 5
+	registerWait    = time.Second
+	registerMaxWait = 30 * time.Second
+	registerTries   = 5
 )
 
 // keepRegistered registers the item with each new tray host, and with the
@@ -104,6 +105,15 @@ func watchHosts(conn *dbus.Conn) (chan *dbus.Signal, error) {
 	return signals, nil
 }
 
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
 // registerItem registers the item with the tray host. Tests replace it.
 var registerItem = func(conn *dbus.Conn) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -120,10 +130,11 @@ func registerWithHosts(conn *dbus.Conn, signals chan *dbus.Signal, stop <-chan s
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, watcherName).Store(&owned)
 	cancel()
-	if err != nil {
+	if err != nil && !isClosed(stop) {
 		log.Printf("look for a tray host: %v", err)
 	}
-	if owned {
+	if owned || err != nil {
+		// Not knowing, try: with no host, the try just fails.
 		next = time.After(registerWait)
 	}
 	for {
@@ -145,10 +156,8 @@ func registerWithHosts(conn *dbus.Conn, signals chan *dbus.Signal, stop <-chan s
 				next = time.After(registerWait)
 			}
 		case <-next:
-			select {
-			case <-stop:
+			if isClosed(stop) {
 				return // Quitting: the connection is closing.
-			default:
 			}
 			err := registerItem(conn)
 			tries++
@@ -156,7 +165,7 @@ func registerWithHosts(conn *dbus.Conn, signals chan *dbus.Signal, stop <-chan s
 			case err == nil:
 				next = nil
 			case tries < registerTries:
-				next = time.After(registerWait << tries)
+				next = time.After(min(registerWait<<tries, registerMaxWait))
 			default:
 				next = nil
 				log.Printf("register with the tray host: %v", err)

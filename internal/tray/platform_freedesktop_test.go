@@ -52,8 +52,12 @@ func startWatcher(t *testing.T, refuse int) (*fakeWatcher, func()) {
 }
 
 func TestKeepRegistered(t *testing.T) {
-	defer func(d time.Duration, f func(*dbus.Conn) error) { registerWait, registerItem = d, f }(registerWait, registerItem)
-	registerWait = 20 * time.Millisecond
+	defer func(wait, most time.Duration, tries int, f func(*dbus.Conn) error) {
+		registerWait, registerMaxWait, registerTries, registerItem = wait, most, tries, f
+	}(registerWait, registerMaxWait, registerTries, registerItem)
+	// Tries go on at a steady pace for as long as they are meant to, so
+	// only a host leaving can stop them.
+	registerWait, registerMaxWait, registerTries = 20*time.Millisecond, 20*time.Millisecond, 1<<20
 	// Count the tray's own tries, which go on even with no host to see them.
 	var attempts atomic.Int32
 	register := registerItem
@@ -78,6 +82,16 @@ func TestKeepRegistered(t *testing.T) {
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() { registerWithHosts(tray, signals, stop); close(done) }()
+	// Stop the loop before the deferred restores run, even on failure.
+	stopLoop := sync.OnceFunc(func() {
+		close(stop)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("did not stop")
+		}
+	})
+	defer stopLoop()
 
 	expect := func(w *fakeWatcher) {
 		t.Helper()
@@ -109,17 +123,21 @@ func TestKeepRegistered(t *testing.T) {
 		}
 	}
 	end()
-	time.Sleep(50 * time.Millisecond)
+	// Wait out any try already due when the host left, however late its
+	// leaving is seen: the count must then hold still for a long while.
 	before := attempts.Load()
-	time.Sleep(20 * registerWait)
+	for deadline := time.Now().Add(5 * time.Second); ; before = attempts.Load() {
+		time.Sleep(20 * registerWait)
+		if attempts.Load() == before {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("still trying after the host left")
+		}
+	}
+	time.Sleep(40 * registerWait)
 	if attempts.Load() != before {
 		t.Error("still trying after the host left")
 	}
-
-	close(stop)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("did not stop")
-	}
+	stopLoop()
 }
