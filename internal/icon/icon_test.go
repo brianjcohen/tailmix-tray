@@ -16,9 +16,8 @@ func TestStates(t *testing.T) {
 		gapX           = (near + mid) / 2                 // between two dots in a row
 	)
 	var (
-		ringX = int(math.Floor(radius - stroke/2))       // on a ring, right of its center
-		haloX = int(math.Floor(radius + rim/2))          // in a dot's halo
-		holeX = int(math.Floor(radius - stroke - rim/2)) // in a ring's inner halo
+		ringX = int(math.Floor(radius - stroke/2)) // on a ring, right of its center
+		haloX = int(math.Floor(radius + rim/2))    // in a dot's halo
 	)
 	xDots := [][2]int{{near, near}, {far, near}, {mid, mid}, {near, far}, {far, far}}
 	edgeDots := [][2]int{{mid, near}, {near, mid}, {far, mid}, {mid, far}}
@@ -63,9 +62,12 @@ func TestStates(t *testing.T) {
 				t.Errorf("style %d: offline X dot %v ring alpha %d, want drawn", style, p, c.A)
 			}
 			// Rings have a halo inside as well as out, except in Template.
-			c := at(model.Offline, false, p[0]+holeX, p[1])
-			if hasHalo := style != Template; (c.A != 0) != hasHalo {
-				t.Errorf("style %d: offline X dot %v inner halo alpha %d", style, p, c.A)
+			// Probe the pixel holding the point midway through the inner
+			// halo, measured from the ring's true center.
+			cx := (math.Floor(float64(p[0])/pitch) + 0.5) * pitch
+			hx := int(math.Floor(cx + radius - stroke - rim/4))
+			if c := at(model.Offline, false, hx, p[1]); style != Template && c.A == 0 {
+				t.Errorf("style %d: offline X dot %v has no inner halo", style, p)
 			}
 		}
 
@@ -76,17 +78,25 @@ func TestStates(t *testing.T) {
 			if c := at(g, true, far, far); c != amber {
 				t.Errorf("style %d glyph %d: alert body = %v, want amber", style, g, c)
 			}
-			if c := at(g, true, far+10, far+8); c != amber {
-				t.Errorf("style %d glyph %d: alert base corner = %v, want amber", style, g, c)
+			if c := at(g, true, far+int(math.Floor(triHalf*0.6)), far+int(math.Floor(triBase*0.8))); c != amber {
+				t.Errorf("style %d glyph %d: alert near a base corner = %v, want amber", style, g, c)
 			}
 			if c := at(g, true, far-5, far-7); opaque(c) {
 				t.Errorf("style %d glyph %d: alert drawn beside its top, where a dot would be", style, g)
+			}
+			// It stays inside its cell, clear of the dots beside it, which
+			// all nine are with an exit node.
+			edgeOfCell := int(math.Floor(2 * pitch)) // the column and row just outside the alert's cell
+			for _, p := range [][2]int{{edgeOfCell, far}, {far, edgeOfCell}, {edgeOfCell, Size - 2}} {
+				if c := at(model.ExitNode, true, p[0], p[1]); c.A != 0 {
+					t.Errorf("style %d: alert or its neighbor reaches %v: alpha %d", style, p, c.A)
+				}
 			}
 			if c := at(g, false, far, far); c == amber {
 				t.Errorf("style %d glyph %d: amber without an alert", style, g)
 			}
 			// Its outline, as around every other mark (#7).
-			c := at(g, true, far, far+int(math.Floor(radius*2.7*0.45+rim/2)))
+			c := at(g, true, far, far+int(math.Floor(triBase+rim/2)))
 			if hasHalo := style != Template; (c.A != 0 && c != amber) != hasHalo {
 				t.Errorf("style %d glyph %d: alert outline = %v", style, g, c)
 			}

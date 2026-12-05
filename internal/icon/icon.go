@@ -40,7 +40,7 @@ const (
 	pitch  = float64(Size) / 3    // spacing between dot centers
 	radius = float64(Size) * 0.12 // dot radius
 	stroke = float64(Size) * 0.05 // ring width when offline
-	rim    = float64(Size) * 0.03 // halo width around each mark, inside rings too
+	rim    = float64(Size) * 0.03 // halo width around each mark; half inside rings
 )
 
 // Image draws the icon for state.
@@ -79,7 +79,7 @@ func Image(state model.Icon, style Style) *image.NRGBA {
 			if d <= radius && d >= radius-stroke {
 				return fg, true
 			}
-			if d < radius-stroke && d >= radius-stroke-rim && halo.A > 0 {
+			if d < radius-stroke && d >= radius-stroke-rim/2 && halo.A > 0 {
 				return halo, true
 			}
 		default:
@@ -101,20 +101,38 @@ const (
 	inside
 )
 
+// The warning triangle, relative to its cell's center: point up, base
+// down. With its halo it stays inside the cell with the same clear gap the
+// dots keep from their neighbours, and it is a little taller than a dot.
+const (
+	triTip  = -(pitch/2 - rim - gap) // y of the tip
+	triBase = pitch/2 - rim - gap    // y of the base
+	triHalf = pitch/2 - rim - gap    // half the base's width
+	gap     = (pitch/2 - radius - rim) / 2
+)
+
 // triangle places the point (dx, dy), relative to the alert cell's center,
-// against the warning triangle: point up, base down, a little larger than a
-// dot so it reads as a different shape.
+// against the warning triangle and its halo.
 func triangle(dx, dy float64) place {
-	h := radius * 2.7 // height
-	top, base := -h*0.55, h*0.45
-	halfWidth := func(y float64) float64 { return (y - top) / (base - top) * h * 0.62 }
-	switch {
-	case dy >= top && dy <= base && math.Abs(dx) <= halfWidth(dy):
+	a, b, c := [2]float64{0, triTip}, [2]float64{-triHalf, triBase}, [2]float64{triHalf, triBase}
+	p := [2]float64{dx, dy}
+	cross := func(o, u, v [2]float64) float64 { return (u[0]-o[0])*(v[1]-o[1]) - (u[1]-o[1])*(v[0]-o[0]) }
+	d1, d2, d3 := cross(a, b, p), cross(b, c, p), cross(c, a, p)
+	if (d1 >= 0 && d2 >= 0 && d3 >= 0) || (d1 <= 0 && d2 <= 0 && d3 <= 0) {
 		return inside
-	case dy >= top-rim && dy <= base+rim && math.Abs(dx) <= halfWidth(dy)+rim*1.3:
+	}
+	if min(segDist(p, a, b), segDist(p, b, c), segDist(p, c, a)) <= rim {
 		return edge
 	}
 	return outside
+}
+
+// segDist is the distance from p to the segment from a to b.
+func segDist(p, a, b [2]float64) float64 {
+	ux, uy := b[0]-a[0], b[1]-a[1]
+	t := ((p[0]-a[0])*ux + (p[1]-a[1])*uy) / (ux*ux + uy*uy)
+	t = max(0, min(1, t))
+	return math.Hypot(p[0]-a[0]-t*ux, p[1]-a[1]-t*uy)
 }
 
 type shape int
