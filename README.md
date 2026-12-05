@@ -89,9 +89,14 @@ Only one tray runs per user session: a second copy exits at once.
 ```
 
 With `-panel auto`, GNOME-based desktops get the light glyph, because GNOME's
-top bar is always dark. Elsewhere the desktop's color scheme decides, read
-from the XDG desktop portal, with the light glyph as the fallback. Use `-panel`
-if your panel's color differs from your color scheme.
+top bar is always dark. On KDE Plasma, the Plasma theme decides: the panel
+takes its color from the theme, which can differ from the color scheme apps
+use (openSUSE ships a dark panel with light apps). Themes with no colors of
+their own, such as Breeze's default, follow the color scheme. Elsewhere the
+desktop's color scheme decides, read from the XDG desktop portal, with the
+light glyph as the fallback. Use `-panel` if the result is still wrong for
+your panel. The theme is read when the tray starts, so restart it after
+changing themes.
 
 ## Desktop support
 

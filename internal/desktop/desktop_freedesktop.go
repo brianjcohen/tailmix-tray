@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -96,6 +97,14 @@ func PanelTheme() Theme {
 		switch strings.ToLower(d) {
 		case "gnome", "unity", "pantheon":
 			return Dark
+		case "kde":
+			// Plasma's panel takes its colors from the Plasma theme, which
+			// can differ from the color scheme apps use: openSUSE ships a
+			// dark panel with light apps. Themes without colors of their
+			// own follow the color scheme, which the portal reports.
+			if t := plasmaPanel(configDirs(), dataDirs()); t != Unknown {
+				return t
+			}
 		}
 	}
 	conn, err := dbus.SessionBus()
@@ -128,4 +137,89 @@ func PanelTheme() Theme {
 		return Light
 	}
 	return Unknown
+}
+
+// plasmaPanel reads the panel's color from the Plasma theme named in
+// plasmarc: its colors file's window background. It returns Unknown when
+// the theme has no colors file, as themes that follow the color scheme do.
+func plasmaPanel(configs, datas []string) Theme {
+	name := "default"
+	for _, dir := range configs {
+		if v, ok := iniValue(filepath.Join(dir, "plasmarc"), "Theme", "name"); ok {
+			name = v
+			break
+		}
+	}
+	if name == "" || strings.ContainsAny(name, "/\\") || name == "." || name == ".." {
+		return Unknown
+	}
+	for _, dir := range datas {
+		v, ok := iniValue(filepath.Join(dir, "plasma", "desktoptheme", name, "colors"), "Colors:Window", "BackgroundNormal")
+		if !ok {
+			continue
+		}
+		var r, g, b float64
+		if _, err := fmt.Sscanf(strings.ReplaceAll(v, " ", ""), "%g,%g,%g", &r, &g, &b); err != nil {
+			return Unknown
+		}
+		if 0.2126*r+0.7152*g+0.0722*b < 128 {
+			return Dark
+		}
+		return Light
+	}
+	return Unknown
+}
+
+// iniValue returns key's value in section of an INI-style file, as KDE
+// writes them.
+func iniValue(path, section, key string) (string, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	in := false
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			in = line == "["+section+"]"
+			continue
+		}
+		if !in {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if ok && strings.TrimSpace(k) == key {
+			return strings.TrimSpace(v), true
+		}
+	}
+	return "", false
+}
+
+// configDirs lists the XDG config directories, the user's first.
+func configDirs() []string {
+	return xdgDirs("XDG_CONFIG_HOME", ".config", "XDG_CONFIG_DIRS", "/etc/xdg")
+}
+
+// dataDirs lists the XDG data directories, the user's first.
+func dataDirs() []string {
+	return xdgDirs("XDG_DATA_HOME", ".local/share", "XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+}
+
+func xdgDirs(homeVar, homeRel, sysVar, sysDefault string) []string {
+	var dirs []string
+	if d := os.Getenv(homeVar); filepath.IsAbs(d) {
+		dirs = append(dirs, d)
+	} else if h, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(h, homeRel))
+	}
+	sys := os.Getenv(sysVar)
+	if sys == "" {
+		sys = sysDefault
+	}
+	for _, d := range filepath.SplitList(sys) {
+		if filepath.IsAbs(d) {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
 }
