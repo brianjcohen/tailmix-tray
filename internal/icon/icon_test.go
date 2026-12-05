@@ -2,6 +2,7 @@ package icon
 
 import (
 	"bytes"
+	"image/color"
 	"image/png"
 	"testing"
 
@@ -9,36 +10,46 @@ import (
 )
 
 func TestStates(t *testing.T) {
-	const s = Size
-	alpha := func(state model.Icon, style Style, x, y int) uint8 {
-		return Image(state, style).NRGBAAt(x, y).A
+	at := func(glyph model.Glyph, alert bool, style Style, x, y int) color.NRGBA {
+		return Image(model.Icon{Glyph: glyph, Alert: alert}, style).NRGBAAt(x, y)
 	}
-	center := s / 2 // inside the lens where the rings overlap
-	if a := alpha(model.Icon{Glyph: model.Online}, ForDarkPanel, center, center); a != 0 {
-		t.Errorf("lens alpha online = %d, want empty", a)
+	const (
+		near, mid, far = Size / 6, Size / 2, Size * 5 / 6 // dot centers
+	)
+	full := func(c color.NRGBA) bool { return c.A == 0xff }
+
+	// Online: the X (corners and centre) is lit, the edge dots are faint.
+	for _, p := range [][2]int{{near, near}, {far, near}, {mid, mid}, {near, far}, {far, far}} {
+		if c := at(model.Online, false, ForDarkPanel, p[0], p[1]); !full(c) {
+			t.Errorf("online dot %v alpha %d, want lit", p, c.A)
+		}
 	}
-	if a := alpha(model.Icon{Glyph: model.ExitNode}, ForDarkPanel, center, center); a != 0xff {
-		t.Errorf("lens alpha with exit node = %d, want filled", a)
+	for _, p := range [][2]int{{mid, near}, {near, mid}, {far, mid}, {mid, far}} {
+		if c := at(model.Online, false, ForDarkPanel, p[0], p[1]); full(c) || c.A == 0 {
+			t.Errorf("online edge dot %v alpha %d, want faint", p, c.A)
+		}
+		if c := at(model.ExitNode, false, ForDarkPanel, p[0], p[1]); !full(c) {
+			t.Errorf("exit-node edge dot %v alpha %d, want lit", p, c.A)
+		}
+	}
+	// Offline: every dot is faint, the X included.
+	if c := at(model.Offline, false, ForDarkPanel, mid, mid); full(c) || c.A == 0 {
+		t.Errorf("offline centre alpha %d, want faint", c.A)
+	}
+	// Between dots stays clear.
+	if c := at(model.ExitNode, false, ForDarkPanel, Size/3, Size/3); c.A != 0 {
+		t.Errorf("gap between dots alpha %d, want empty", c.A)
 	}
 
-	// A point on the left ring is fainter offline.
-	ringX := 5 // the left ring's leftmost stroke: center 22.4, radius 17.3
-	online := alpha(model.Icon{Glyph: model.Online}, ForDarkPanel, ringX, center)
-	offline := alpha(model.Icon{Glyph: model.Offline}, ForDarkPanel, ringX, center)
-	if online != 0xff || offline >= online {
-		t.Errorf("ring alpha online %d, offline %d; want opaque, then fainter", online, offline)
-	}
-
-	dot := 51 // the alert dot's center, at 0.8 of the size
-	if c := Image(model.Icon{Glyph: model.Online, Alert: true}, ForLightPanel).NRGBAAt(dot, dot); c != amber {
+	if c := at(model.Online, true, ForLightPanel, far, far); c != amber {
 		t.Errorf("alert dot = %v, want amber", c)
 	}
-	if a := alpha(model.Icon{Glyph: model.Online}, ForLightPanel, dot, dot); a == 0xff {
+	if c := at(model.Online, false, ForLightPanel, far, far); c == amber {
 		t.Error("alert dot drawn without an alert")
 	}
 
-	light := Image(model.Icon{Glyph: model.Online}, ForLightPanel).NRGBAAt(ringX, center)
-	dark := Image(model.Icon{Glyph: model.Online}, ForDarkPanel).NRGBAAt(ringX, center)
+	light := at(model.Online, false, ForLightPanel, mid, mid)
+	dark := at(model.Online, false, ForDarkPanel, mid, mid)
 	if light.R >= dark.R {
 		t.Errorf("glyph for a light panel (%v) is not darker than for a dark one (%v)", light, dark)
 	}

@@ -12,14 +12,14 @@ It is not part of tailmix and is not affiliated with Tailscale.
 
 ## What it shows
 
-The icon is two overlapping rings:
+The icon is a 3×3 grid of dots:
 
 | Icon | Meaning |
 | --- | --- |
-| Rings, dimmed | tailmixd is not running or is down, or no profile is connected |
-| Rings | At least one profile is connected |
-| Rings, overlap filled | Traffic leaves through an exit node |
-| Amber dot | Something needs you: a profile needs login or failed, tailmixd reported a warning, or the exit node is not working |
+| All dots faint | tailmixd is not running or is down, or no profile is connected |
+| Corners and centre lit, an X | At least one profile is connected |
+| All dots lit | Traffic leaves through an exit node |
+| Bottom-right dot amber | Something needs you: a profile needs login or failed, tailmixd reported a warning, or the exit node is not working |
 
 The menu has:
 

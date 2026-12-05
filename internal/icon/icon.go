@@ -1,7 +1,8 @@
-// Package icon draws the tray icon: two overlapping rings, one tailnet mixed
-// with another. The rings are dimmed when offline, the lens where they
-// overlap is filled when traffic leaves through an exit node, and an amber
-// dot marks anything that needs the user's attention.
+// Package icon draws the tray icon: a 3×3 grid of dots with the corners and
+// the centre lit, an X of two lines of nodes crossing at this machine. All
+// nine dots light up when traffic leaves through an exit node, all of them
+// are faint when offline, and the bottom-right dot turns amber when anything
+// needs the user's attention.
 package icon
 
 import (
@@ -45,40 +46,56 @@ func Image(state model.Icon, style Style) *image.NRGBA {
 		halo = color.NRGBA{}
 	}
 	if state.Glyph == model.Offline {
-		fg.A = 0x70
 		halo.A /= 2
+	}
+
+	faint := fg
+	faint.A = 0x55
+	if style == Template {
+		faint.A = 0x48
 	}
 
 	const (
 		s      = float64(Size)
-		radius = s * 0.27
-		stroke = s * 0.085
-		offset = s * 0.15
+		pitch  = s / 3    // spacing between dot centers
+		radius = s * 0.12 // dot radius
+		rim    = s * 0.03 // halo width around each dot
 	)
-	cy := s / 2
-	left, right := s/2-offset, s/2+offset
-
 	img := image.NewNRGBA(image.Rect(0, 0, Size, Size))
 	paint(img, func(x, y float64) (color.NRGBA, bool) {
-		dl := math.Hypot(x-left, y-cy)
-		dr := math.Hypot(x-right, y-cy)
-		onRing := math.Abs(dl-radius) <= stroke/2 || math.Abs(dr-radius) <= stroke/2
-		inLens := dl < radius && dr < radius
-		nearRing := math.Abs(dl-radius) <= stroke/2+s*0.03 || math.Abs(dr-radius) <= stroke/2+s*0.03
+		col, row := min(int(x/pitch), 2), min(int(y/pitch), 2)
+		d := math.Hypot(x-(float64(col)+0.5)*pitch, y-(float64(row)+0.5)*pitch)
+		if state.Alert && col == 2 && row == 2 {
+			if d <= radius*1.2 {
+				return amber, true
+			}
+			return color.NRGBA{}, false
+		}
 		switch {
-		case state.Alert && math.Hypot(x-s*0.80, y-s*0.80) <= s*0.15:
-			return amber, true
-		case state.Alert && math.Hypot(x-s*0.80, y-s*0.80) <= s*0.19:
-			// Keep the dot apart from the rings.
-			return color.NRGBA{}, true
-		case onRing, inLens && state.Glyph == model.ExitNode:
-			return fg, true
-		case nearRing:
+		case d <= radius:
+			if lit(state.Glyph, col, row) {
+				return fg, true
+			}
+			return faint, true
+		case d <= radius+rim && halo.A > 0:
 			return halo, true
 		}
 		return color.NRGBA{}, false
 	})
 	return img
+}
+
+// lit reports whether the dot in column col and row row is drawn at full
+// strength for glyph: the X when online, every dot with an exit node, none
+// offline.
+func lit(glyph model.Glyph, col, row int) bool {
+	switch glyph {
+	case model.ExitNode:
+		return true
+	case model.Offline:
+		return false
+	}
+	return (col+row)%2 == 0 // corners and centre
 }
 
 // PNG returns the icon for state encoded as PNG.
