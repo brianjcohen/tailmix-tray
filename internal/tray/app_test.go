@@ -318,6 +318,7 @@ func TestGrantControl(t *testing.T) {
 	if err := a.grantControl(context.Background()); err == nil {
 		t.Error("grant that did not take effect reported success")
 	}
+	a.hideOffer(0) // End the wait the grant that took effect started.
 
 	// After a prompt timed out, the offer stays hidden for a while.
 	if !settle("sam") {
@@ -370,8 +371,8 @@ func TestGrantControl(t *testing.T) {
 	if err := a.grantControl(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if a.offerGrant([]string{"sam"}) {
-		t.Error("offered on the answer from before a grant that worked")
+	if settle("sam") {
+		t.Error("offered on a list from before a grant that worked")
 	}
 	if settle("sam", "alex") {
 		t.Error("offered after a grant that worked")

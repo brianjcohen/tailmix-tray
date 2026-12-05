@@ -217,8 +217,10 @@ var (
 	opsRetryWait  = 30 * time.Second
 	opsRetryMax   = 5 * time.Minute
 	opsRetryTries = 5
-	// grantSettle is how long the offer stays hidden after a password
-	// prompt timed out: the root program may still be adding the operator.
+	// grantSettle is how long the offer stays hidden after a grant: after
+	// one that worked, updates under way may still bring the old list, and
+	// after a prompt that timed out, the root program may still be adding
+	// the operator.
 	grantSettle = 30 * time.Second
 )
 
@@ -397,6 +399,11 @@ func (a *App) grantControl(ctx context.Context) error {
 			a.logf("make %s a tailmix operator: %v; it is one now", a.account.Name, err)
 			err = nil
 		}
+	}
+	if err == nil {
+		// Updates already under way may bring lists from before the
+		// grant: don't offer again on those.
+		a.hideOffer(grantSettle)
 	}
 	// Whatever happened, the account's standing may have changed, even
 	// with the list unchanged: check again.
