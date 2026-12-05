@@ -111,7 +111,7 @@ func TestOfferGrant(t *testing.T) {
 
 	// Starting over, as after a grant, checks again even for the same list.
 	settled = lookups.Load()
-	a.forgetOperators(nil)
+	a.forgetOperators(false, nil)
 	a.offerGrant([]string{"flaky"})
 	for deadline := time.Now().Add(5 * time.Second); ; {
 		a.ops.mu.Lock()
@@ -154,7 +154,7 @@ func TestOfferGrant(t *testing.T) {
 	b.offerGrant(ops)
 	waitFor(t, "the first check", func() bool { return bobLookups.Load() > 0 })
 	granted.Store(true)
-	b.forgetOperators(nil)
+	b.forgetOperators(false, nil)
 	close(gate)
 	// Let the old check finish before the next update, as when the grant's
 	// own refresh comes later.
@@ -210,7 +210,7 @@ func TestOfferGrant(t *testing.T) {
 	d.offerGrant(ops2)
 	waitFor(t, "the first check", func() bool { return carolLookups.Load() > 0 })
 	granted2.Store(true)
-	d.forgetOperators(nil)
+	d.forgetOperators(false, nil)
 	if d.offerGrant(ops2) {
 		t.Fatal("offered while the old check was running")
 	}
@@ -265,7 +265,12 @@ func TestGrantControl(t *testing.T) {
 	var mu sync.Mutex
 	operators := []string{"sam"}
 	setOps := func(ops ...string) { mu.Lock(); operators = ops; mu.Unlock() }
+	var down atomic.Bool // tailmixd is restarting
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			http.Error(w, "restarting", http.StatusServiceUnavailable)
+			return
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		json.NewEncoder(w).Encode(map[string][]string{"operators": operators})
@@ -357,6 +362,22 @@ func TestGrantControl(t *testing.T) {
 	settle("sam")
 	if settle("flaky") {
 		t.Error("offered again after a grant, on an unsure answer")
+	}
+	// Once its list was answered and a different one comes, the trust
+	// ends.
+	settle("sam")
+	if !settle("flaky") {
+		t.Error("trust in a grant outlived its list")
+	}
+
+	// A grant that worked when the list can't be fetched afterwards
+	// trusts the next list checked.
+	down.Store(true)
+	if err := a.grantControl(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if settle("flaky") {
+		t.Error("offered again after a grant whose list could not be fetched")
 	}
 	if !settle("sam") {
 		t.Error("not offered for a later list that surely excludes the account")

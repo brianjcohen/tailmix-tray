@@ -70,8 +70,10 @@ func TestRetryWait(t *testing.T) {
 
 // restoreRegistration returns a function that puts back what tests replace.
 func restoreRegistration() func() {
-	wait, most, reg, present := registerWait, registerMaxWait, registerItem, hostPresent
-	return func() { registerWait, registerMaxWait, registerItem, hostPresent = wait, most, reg, present }
+	wait, most, reg, present, timeout := registerWait, registerMaxWait, registerItem, hostPresent, tryTimeout
+	return func() {
+		registerWait, registerMaxWait, registerItem, hostPresent, tryTimeout = wait, most, reg, present, timeout
+	}
 }
 
 // runRegister runs registerWithHosts on a new connection and returns that
@@ -126,7 +128,6 @@ func TestRegisterNoHost(t *testing.T) {
 
 func TestRegisterTimeoutNoHost(t *testing.T) {
 	defer restoreRegistration()()
-	defer func(d time.Duration) { tryTimeout = d }(tryTimeout)
 	registerWait, registerMaxWait, tryTimeout = 10*time.Millisecond, 10*time.Millisecond, 20*time.Millisecond
 	sessionBus(t)
 	// A try that runs out of time, as with a hung activation, still asks

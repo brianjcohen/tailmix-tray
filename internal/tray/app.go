@@ -243,9 +243,14 @@ type operatorCheck struct {
 	// account was in it already but a lookup failed, the grant is trusted
 	// over it and the offer stays hidden: another click would only ask for
 	// the password again.
-	trusted    string
-	hasTrusted bool
-	hideUntil  time.Time
+	// If that fetch failed, pending trusts the next list checked instead.
+	// The trust ends with a sure answer for its list, or once its list has
+	// been answered and a different one comes.
+	trusted     string
+	hasTrusted  bool
+	trustedSeen bool
+	pending     bool
+	hideUntil   time.Time
 }
 
 func joinOps(ops []string) string { return strings.Join(ops, "\x00") }
@@ -276,15 +281,18 @@ func (a *App) offerGrant(ops []string) bool {
 // from the start, even if it has not changed, as after a grant attempt.
 // Any check already running is discarded. The answer on show stays until
 // the new one comes: a grant that worked changes the list, which drops it.
-// left, if not nil, is the operator list a successful grant left.
-func (a *App) forgetOperators(left []string) {
+// granted says the grant reported success, and left is the operator list
+// it left, or nil if that could not be fetched.
+func (a *App) forgetOperators(granted bool, left []string) {
 	c := &a.ops
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.stale = true
-	if left != nil {
+	if granted {
 		// The answer from before the grant no longer holds.
-		c.trusted, c.hasTrusted, c.known = joinOps(left), true, false
+		c.known = false
+		c.hasTrusted, c.trustedSeen, c.pending = left != nil, false, left == nil
+		c.trusted = joinOps(left)
 	}
 	c.gen++
 	if c.timer != nil {
@@ -299,6 +307,12 @@ func (a *App) recheckLocked(key string, ops []string) {
 	c := &a.ops
 	if c.key != key {
 		c.known = false
+		if c.hasTrusted && c.trustedSeen && key != c.trusted {
+			c.hasTrusted = false
+		}
+	}
+	if c.pending {
+		c.trusted, c.hasTrusted, c.trustedSeen, c.pending = key, true, false, false
 	}
 	c.key, c.ops, c.tries, c.stale = key, ops, 0, false
 	c.gen++
@@ -345,6 +359,12 @@ func (a *App) checkOperator(gen int, ops []string) {
 	c.tries++
 	if sure || c.tries >= opsRetryTries {
 		c.known, c.is, c.sure = true, is, sure
+		if c.hasTrusted && c.key == c.trusted {
+			c.trustedSeen = true
+			if sure {
+				c.hasTrusted = false // Nothing left to overrule.
+			}
+		}
 	}
 	if sure {
 		return
@@ -385,35 +405,43 @@ func (a *App) grantControl(ctx context.Context) error {
 		// The prompt may have been answered just as it timed out, with
 		// the root program still at work: don't offer again meanwhile.
 		a.hideOffer(grantSettle)
-	case err != nil:
-		if _, is := a.operatorsNow(); is {
+	}
+	var left []string
+	switch {
+	case err == nil:
+		left = a.fetchOperators()
+	case !errors.Is(err, desktop.ErrTimedOut):
+		if ops := a.fetchOperators(); ops != nil && a.admits(ops) {
 			a.logf("make %s a tailmix operator: %v; it is one now", a.account.Name, err)
-			err = nil
+			err, left = nil, ops
 		}
 	}
 	// Whatever happened, the account's standing may have changed, even
 	// with the list unchanged: check again.
-	var left []string
-	if err == nil {
-		left, _ = a.operatorsNow()
-	}
-	a.forgetOperators(left)
+	a.forgetOperators(err == nil, left)
 	return err
 }
 
-// operatorsNow fetches tailmixd's operator list, or nil if it cannot, and
-// reports whether it surely admits the account. Name lookups get the same
-// time limit as the fetch.
-func (a *App) operatorsNow() (ops []string, is bool) {
+// fetchOperators fetches tailmixd's operator list, or nil if it cannot.
+func (a *App) fetchOperators() []string {
 	ctx, cancel := context.WithTimeout(a.ctx, fetchTimeout)
 	defer cancel()
 	ops, err := a.client.Operators(ctx)
 	if err != nil {
-		return nil, false
+		return nil
 	}
 	if ops == nil {
 		ops = []string{}
 	}
+	return ops
+}
+
+// admits reports whether ops surely admits the account, giving name
+// lookups the same time limit as a fetch.
+func (a *App) admits(ops []string) bool {
+	ctx, cancel := context.WithTimeout(a.ctx, fetchTimeout)
+	defer cancel()
+	var is bool
 	done := make(chan bool, 1)
 	go func() {
 		is, sure := daemon.CheckOperator(ops, *a.account, a.resolve)
@@ -423,7 +451,7 @@ func (a *App) operatorsNow() (ops []string, is bool) {
 	case is = <-done:
 	case <-ctx.Done():
 	}
-	return ops, is
+	return is
 }
 
 // update fetches tailmixd's state and shows it.

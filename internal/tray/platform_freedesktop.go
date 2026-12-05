@@ -155,11 +155,14 @@ const (
 	retry                // a host is there, or may be, and refused
 )
 
-// tryRegister registers the item once. After a failure it asks the bus
-// whether a host is there at all, since a missing host shows up as
-// different errors: ServiceUnknown, or a failed D-Bus activation.
-func tryRegister(ctx context.Context, conn *dbus.Conn) (tryResult, error) {
+// tryRegister registers the item once, giving up after timeout. After a
+// failure it asks the bus whether a host is there at all, since a missing
+// host can show up as different errors, with time of its own: a try that
+// ran out of time asks too. Canceling stop ends both.
+func tryRegister(stop context.Context, conn *dbus.Conn, timeout time.Duration) (tryResult, error) {
+	ctx, cancel := context.WithTimeout(stop, timeout)
 	err := registerItem(ctx, conn)
+	cancel()
 	if err == nil {
 		return registered, nil
 	}
@@ -167,20 +170,12 @@ func tryRegister(ctx context.Context, conn *dbus.Conn) (tryResult, error) {
 	if errors.As(err, &dbusErr) && dbusErr.Name == "org.freedesktop.DBus.Error.ServiceUnknown" {
 		return noHost, err
 	}
-	// A try that ran out of time still asks, with time of its own, unless
-	// it was stopped.
-	if ctx.Err() == context.Canceled {
+	if stop.Err() != nil {
 		return retry, err
 	}
-	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tryTimeout)
+	ctx, cancel = context.WithTimeout(stop, timeout)
 	defer cancel()
-	stopped := context.AfterFunc(ctx, func() {
-		if ctx.Err() == context.Canceled {
-			cancel()
-		}
-	})
-	defer stopped()
-	if owned, perr := hostPresent(pctx, conn); perr == nil && !owned {
+	if owned, perr := hostPresent(ctx, conn); perr == nil && !owned {
 		return noHost, err
 	}
 	return retry, err
@@ -231,10 +226,11 @@ func registerWithHosts(conn *dbus.Conn, signals chan *dbus.Signal, stop <-chan s
 			if isClosed(stop) {
 				return // Quitting: the connection is closing.
 			}
-			ctx, c := context.WithTimeout(context.Background(), tryTimeout)
+			ctx, c := context.WithCancel(context.Background())
 			done := make(chan outcome, 1)
+			timeout := tryTimeout
 			go func() {
-				res, err := tryRegister(ctx, conn)
+				res, err := tryRegister(ctx, conn, timeout)
 				done <- outcome{res, err}
 			}()
 			cancel, running = c, done
