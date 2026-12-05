@@ -13,8 +13,9 @@ import (
 // are. Files are read from the lowest priority up, so a later-read file
 // overrides an earlier one, except where a file marks the whole file, the
 // group or the key immutable with [$i]. Within one file the last entry
-// wins. Localized keys (key[de]=) are ignored, [$e] expands environment
-// variables, and [$d] deletes the key.
+// wins, unless an earlier one was immutable. Localized keys (key[de]=) are
+// ignored, [$e] expands environment variables ($$ is a literal $), and
+// [$d] deletes the key.
 func kconfigValue(paths []string, group, key string) (string, bool) {
 	var (
 		value  string
@@ -26,7 +27,8 @@ func kconfigValue(paths []string, group, key string) (string, bool) {
 		if err != nil {
 			continue
 		}
-		fileLocked, groupLocked, in, top := false, false, false, true
+		// top: no group header yet, where [$i] locks the whole file.
+		fileLocked, groupLocked, keyLocked, in, top := false, false, false, false, true
 		for _, line := range strings.Split(string(data), "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" || line[0] == '#' {
@@ -45,8 +47,7 @@ func kconfigValue(paths []string, group, key string) (string, bool) {
 				}
 				continue
 			}
-			top = false
-			if !in {
+			if !in || keyLocked {
 				continue
 			}
 			k, v, ok := strings.Cut(line, "=")
@@ -61,15 +62,17 @@ func kconfigValue(paths []string, group, key string) (string, bool) {
 			case strings.Contains(flags, "d"):
 				value, found = "", false
 			case strings.Contains(flags, "e"):
-				value, found = os.ExpandEnv(kconfigUnescape(strings.TrimSpace(v))), true
+				value, found = kconfigExpand(kconfigUnescape(strings.TrimSpace(v))), true
 			default:
 				value, found = kconfigUnescape(strings.TrimSpace(v)), true
 			}
-			if strings.Contains(flags, "i") {
-				locked = true
+			// An immutable entry also holds against later ones in this
+			// file.
+			if strings.Contains(flags, "i") || groupLocked || fileLocked {
+				keyLocked = true
 			}
 		}
-		if fileLocked || groupLocked {
+		if fileLocked || groupLocked || keyLocked {
 			locked = true
 		}
 	}
@@ -98,6 +101,21 @@ func kconfigKey(k string) (name, flags string, ok bool) {
 	return name, flags, true
 }
 
+// kconfigExpand expands $VAR and ${VAR}, with $$ for a literal $. KConfig
+// would also run $(command); that is left as written.
+func kconfigExpand(v string) string {
+	parts := strings.Split(v, "$$")
+	for i, p := range parts {
+		parts[i] = os.Expand(p, func(name string) string {
+			if name == "" {
+				return "$"
+			}
+			return os.Getenv(name)
+		})
+	}
+	return strings.Join(parts, "$")
+}
+
 // kconfigUnescape undoes KConfig's escapes in a value.
 func kconfigUnescape(v string) string {
 	if !strings.Contains(v, `\`) {
@@ -119,6 +137,13 @@ func kconfigUnescape(v string) string {
 			b.WriteByte('\n')
 		case 'r':
 			b.WriteByte('\r')
+		case 'x':
+			if n, err := strconv.ParseUint(v[i+1:min(i+3, len(v))], 16, 8); err == nil && i+3 <= len(v) {
+				b.WriteByte(byte(n))
+				i += 2
+				continue
+			}
+			b.WriteByte('x')
 		default:
 			b.WriteByte(v[i])
 		}
@@ -149,9 +174,9 @@ func parseKColor(v string) (r, g, b int, ok bool) {
 	if len(parts) != 3 && len(parts) != 4 {
 		return 0, 0, 0, false
 	}
-	var c [3]int
-	for i := range c {
-		n, err := strconv.Atoi(strings.TrimSpace(parts[i]))
+	var c [4]int
+	for i, p := range parts {
+		n, err := strconv.Atoi(strings.TrimSpace(p))
 		if err != nil || n < 0 || n > 255 {
 			return 0, 0, 0, false
 		}

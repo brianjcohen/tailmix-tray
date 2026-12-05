@@ -81,6 +81,13 @@ func TestPlasmaPanel(t *testing.T) {
 	if got := plasmaPanel(configs, datas); got != Unknown {
 		t.Errorf("user theme copy without a window color: plasmaPanel = %v, want Unknown", got)
 	}
+	// A colors path that is not a regular file is skipped, as Plasma does.
+	os.Remove(filepath.Join(userData, "plasma", "desktoptheme", "openSUSEdark", "colors"))
+	os.Mkdir(filepath.Join(userData, "plasma", "desktoptheme", "openSUSEdark", "colors"), 0o755)
+	if got := plasmaPanel(configs, datas); got != Dark {
+		t.Errorf("colors directory in the user copy: plasmaPanel = %v, want Dark from the system copy", got)
+	}
+	os.Remove(filepath.Join(userData, "plasma", "desktoptheme", "openSUSEdark", "colors"))
 	theme(userData, "openSUSEdark", "#31363b")
 	if got := plasmaPanel(configs, datas); got != Dark {
 		t.Errorf("hex color: plasmaPanel = %v, want Dark", got)
@@ -111,8 +118,13 @@ func TestKConfigValue(t *testing.T) {
 		{"immutable group", "[Theme]\nname=u\n", "[Theme][$i]\nname=s\n", "s", true},
 		{"immutable key", "[Theme]\nname=u\n", "[Theme]\nname[$i]=s\n", "s", true},
 		{"immutable file", "[Theme]\nname=u\n", "[$i]\n[Theme]\nname=s\n", "s", true},
+		{"immutable file after a default-group entry", "[Theme]\nname=u\n", "x=1\n[$i]\n[Theme]\nname=s\n", "s", true},
+		{"immutable key holds in its own file", "", "[Theme]\nname[$i]=s\nname=t\n", "s", true},
+		{"immutable group holds in its own file", "", "[Theme][$i]\nname=s\nname=t\n", "s", true},
 		{"immutable group without the key", "[Theme]\nname=u\n", "[Theme][$i]\nother=1\n", "", false},
 		{"expansion", "[Theme]\nname[$e]=${TRAY_TEST_THEME}\n", "", "fromenv", true},
+		{"literal dollar", "[Theme]\nname[$e]=a$$b\n", "", "a$b", true},
+		{"hex escape", "[Theme]\nname=my\\x2dtheme\n", "", "my-theme", true},
 		{"no expansion without the flag", "[Theme]\nname=$TRAY_TEST_THEME\n", "", "$TRAY_TEST_THEME", true},
 		{"localized key ignored", "[Theme]\nname[de]=x\nname[de][$i]=y\n", "[Theme]\nname=s\n", "s", true},
 		{"deleted key", "[Theme]\nname[$d]=\n", "[Theme]\nname=s\n", "", false},
@@ -144,6 +156,7 @@ func TestParseKColor(t *testing.T) {
 		{"#fff", 255, 255, 255, true},
 		{"256,0,0", 0, 0, 0, false},
 		{"1,2", 0, 0, 0, false},
+		{"49,54,59,abc", 0, 0, 0, false},
 		{"#12345", 0, 0, 0, false},
 		{"black", 0, 0, 0, false},
 	}
@@ -169,8 +182,8 @@ func TestConfigDirsKDEDefaults(t *testing.T) {
 	if got := configDirs(); !slices.Equal(got, []string{home, kd, "/etc/xdg"}) {
 		t.Errorf("kdedefaults not added after the user's directory: %v", got)
 	}
-	t.Setenv("XDG_CONFIG_DIRS", "/etc/xdg:"+kd)
-	if got := configDirs(); !slices.Equal(got, []string{home, "/etc/xdg", kd}) {
+	t.Setenv("XDG_CONFIG_DIRS", "/etc/xdg:"+kd+"/")
+	if got := configDirs(); !slices.Equal(got, []string{home, "/etc/xdg", kd + "/"}) {
 		t.Errorf("kdedefaults already listed should be left in place: %v", got)
 	}
 }

@@ -163,7 +163,9 @@ func plasmaPanel(configs, datas []string) Theme {
 	// comes from the color scheme, which the caller asks the portal for.
 	for _, dir := range datas {
 		path := filepath.Join(dir, "plasma", "desktoptheme", name, "colors")
-		if _, err := os.Stat(path); err != nil {
+		if f, err := os.Open(path); err != nil {
+			continue
+		} else if fi, err := f.Stat(); f.Close() != nil || err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
 		v, ok := kconfigValue([]string{path}, "Colors:Window", "BackgroundNormal")
@@ -182,6 +184,8 @@ func plasmaPanel(configs, datas []string) Theme {
 	return Unknown
 }
 
+// configDirs lists the XDG config directories, highest priority first: the
+// user's own, then Plasma's kdedefaults if it exists, then the system ones.
 func configDirs() []string {
 	dirs := xdgDirs("XDG_CONFIG_HOME", ".config", "XDG_CONFIG_DIRS", "/etc/xdg")
 	// Plasma keeps the global theme's defaults in $XDG_CONFIG_HOME/kdedefaults
@@ -190,7 +194,7 @@ func configDirs() []string {
 	// miss them, so add it after the user's own directory if it is absent.
 	if len(dirs) > 0 {
 		kd := filepath.Join(dirs[0], "kdedefaults")
-		if !slices.Contains(dirs, kd) {
+		if !slices.ContainsFunc(dirs, func(d string) bool { return filepath.Clean(d) == kd }) {
 			if fi, err := os.Stat(kd); err == nil && fi.IsDir() {
 				dirs = slices.Insert(dirs, 1, kd)
 			}
