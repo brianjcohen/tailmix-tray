@@ -5,6 +5,7 @@ package desktop
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -68,10 +69,108 @@ func TestPlasmaPanel(t *testing.T) {
 		})
 	}
 
-	// A user copy of a theme overrides the system one.
+	// Plasma uses only the first colors file it finds: a user copy of a
+	// theme overrides the system one, even when the copy has no window
+	// background of its own.
 	write(filepath.Join(user, "plasmarc"), "[Theme]\nname=openSUSEdark\n")
 	theme(userData, "openSUSEdark", "250,250,250")
 	if got := plasmaPanel(configs, datas); got != Light {
 		t.Errorf("user theme copy: plasmaPanel = %v, want Light", got)
+	}
+	write(filepath.Join(userData, "plasma", "desktoptheme", "openSUSEdark", "colors"), "[Colors:View]\nBackgroundNormal=0,0,0\n")
+	if got := plasmaPanel(configs, datas); got != Unknown {
+		t.Errorf("user theme copy without a window color: plasmaPanel = %v, want Unknown", got)
+	}
+	theme(userData, "openSUSEdark", "#31363b")
+	if got := plasmaPanel(configs, datas); got != Dark {
+		t.Errorf("hex color: plasmaPanel = %v, want Dark", got)
+	}
+}
+
+func TestKConfigValue(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name, body string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	t.Setenv("TRAY_TEST_THEME", "fromenv")
+	cases := []struct {
+		name      string
+		user, sys string
+		want      string
+		wantOK    bool
+	}{
+		{"user overrides system", "[Theme]\nname=u\n", "[Theme]\nname=s\n", "u", true},
+		{"system when the user has none", "[Other]\nname=u\n", "[Theme]\nname=s\n", "s", true},
+		{"last entry in a file wins", "[Theme]\nname=a\nname=b\n", "", "b", true},
+		{"group can repeat", "[Theme]\nname=a\n[Other]\nx=1\n[Theme]\nname=b\n", "", "b", true},
+		{"immutable group", "[Theme]\nname=u\n", "[Theme][$i]\nname=s\n", "s", true},
+		{"immutable key", "[Theme]\nname=u\n", "[Theme]\nname[$i]=s\n", "s", true},
+		{"immutable file", "[Theme]\nname=u\n", "[$i]\n[Theme]\nname=s\n", "s", true},
+		{"immutable group without the key", "[Theme]\nname=u\n", "[Theme][$i]\nother=1\n", "", false},
+		{"expansion", "[Theme]\nname[$e]=${TRAY_TEST_THEME}\n", "", "fromenv", true},
+		{"no expansion without the flag", "[Theme]\nname=$TRAY_TEST_THEME\n", "", "$TRAY_TEST_THEME", true},
+		{"localized key ignored", "[Theme]\nname[de]=x\nname[de][$i]=y\n", "[Theme]\nname=s\n", "s", true},
+		{"deleted key", "[Theme]\nname[$d]=\n", "[Theme]\nname=s\n", "", false},
+		{"escapes", "[Theme]\nname=\\sa\\\\b\n", "", " a\\b", true},
+		{"comments and spaces", "# c\n[Theme]\n  name = u \n", "", "u", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			paths := []string{file("user", c.user), file("sys", c.sys), filepath.Join(dir, "missing")}
+			got, ok := kconfigValue(paths, "Theme", "name")
+			if got != c.want || ok != c.wantOK {
+				t.Errorf("kconfigValue = %q, %v; want %q, %v", got, ok, c.want, c.wantOK)
+			}
+		})
+	}
+}
+
+func TestParseKColor(t *testing.T) {
+	cases := []struct {
+		in      string
+		r, g, b int
+		ok      bool
+	}{
+		{"49,54,59", 49, 54, 59, true},
+		{" 239, 240, 241 ", 239, 240, 241, true},
+		{"1,2,3,128", 1, 2, 3, true},
+		{"#31363b", 0x31, 0x36, 0x3b, true},
+		{"#ff31363b", 0x31, 0x36, 0x3b, true},
+		{"#fff", 255, 255, 255, true},
+		{"256,0,0", 0, 0, 0, false},
+		{"1,2", 0, 0, 0, false},
+		{"#12345", 0, 0, 0, false},
+		{"black", 0, 0, 0, false},
+	}
+	for _, c := range cases {
+		r, g, b, ok := parseKColor(c.in)
+		if ok != c.ok || ok && (r != c.r || g != c.g || b != c.b) {
+			t.Errorf("parseKColor(%q) = %d,%d,%d,%v; want %d,%d,%d,%v", c.in, r, g, b, ok, c.r, c.g, c.b, c.ok)
+		}
+	}
+}
+
+func TestConfigDirsKDEDefaults(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("XDG_CONFIG_DIRS", "/etc/xdg")
+	if got := configDirs(); !slices.Equal(got, []string{home, "/etc/xdg"}) {
+		t.Errorf("without kdedefaults: %v", got)
+	}
+	kd := filepath.Join(home, "kdedefaults")
+	if err := os.Mkdir(kd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := configDirs(); !slices.Equal(got, []string{home, kd, "/etc/xdg"}) {
+		t.Errorf("kdedefaults not added after the user's directory: %v", got)
+	}
+	t.Setenv("XDG_CONFIG_DIRS", "/etc/xdg:"+kd)
+	if got := configDirs(); !slices.Equal(got, []string{home, "/etc/xdg", kd}) {
+		t.Errorf("kdedefaults already listed should be left in place: %v", got)
 	}
 }

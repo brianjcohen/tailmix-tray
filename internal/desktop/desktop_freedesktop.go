@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -89,9 +90,11 @@ func OpenURL(url string) error {
 }
 
 // PanelTheme guesses the panel's color scheme. GNOME's top bar is dark
-// whatever the color scheme, so GNOME-based desktops are Dark. Elsewhere the
-// desktop's color scheme, from the XDG desktop portal, is the best hint:
-// KDE, Cinnamon and others theme their panels with it.
+// whatever the color scheme, so GNOME-based desktops are Dark. On KDE Plasma
+// the panel takes its colors from the Plasma theme, which is read first.
+// Otherwise, and for Plasma themes without colors of their own, the
+// desktop's color scheme from the XDG desktop portal is the best hint:
+// Cinnamon and others theme their panels with it.
 func PanelTheme() Theme {
 	for _, d := range strings.Split(os.Getenv("XDG_CURRENT_DESKTOP"), ":") {
 		switch strings.ToLower(d) {
@@ -140,29 +143,38 @@ func PanelTheme() Theme {
 }
 
 // plasmaPanel reads the panel's color from the Plasma theme named in
-// plasmarc: its colors file's window background. It returns Unknown when
-// the theme has no colors file, as themes that follow the color scheme do.
+// plasmarc: its colors file's window background. The files are read the way
+// KConfig reads them (see kconfigValue). It returns Unknown when the theme
+// has no colors file, as themes that follow the color scheme do, or when
+// that file sets no usable window background.
 func plasmaPanel(configs, datas []string) Theme {
-	name := "default"
-	for _, dir := range configs {
-		if v, ok := iniValue(filepath.Join(dir, "plasmarc"), "Theme", "name"); ok {
-			name = v
-			break
-		}
+	rcs := make([]string, len(configs))
+	for i, dir := range configs {
+		rcs[i] = filepath.Join(dir, "plasmarc")
+	}
+	name, ok := kconfigValue(rcs, "Theme", "name")
+	if !ok {
+		name = "default"
 	}
 	if name == "" || strings.ContainsAny(name, "/\\") || name == "." || name == ".." {
 		return Unknown
 	}
+	// Plasma reads only the first colors file it finds. A color it lacks
+	// comes from the color scheme, which the caller asks the portal for.
 	for _, dir := range datas {
-		v, ok := iniValue(filepath.Join(dir, "plasma", "desktoptheme", name, "colors"), "Colors:Window", "BackgroundNormal")
-		if !ok {
+		path := filepath.Join(dir, "plasma", "desktoptheme", name, "colors")
+		if _, err := os.Stat(path); err != nil {
 			continue
 		}
-		var r, g, b float64
-		if _, err := fmt.Sscanf(strings.ReplaceAll(v, " ", ""), "%g,%g,%g", &r, &g, &b); err != nil {
+		v, ok := kconfigValue([]string{path}, "Colors:Window", "BackgroundNormal")
+		if !ok {
 			return Unknown
 		}
-		if 0.2126*r+0.7152*g+0.0722*b < 128 {
+		r, g, b, ok := parseKColor(v)
+		if !ok {
+			return Unknown
+		}
+		if 0.2126*float64(r)+0.7152*float64(g)+0.0722*float64(b) < 128 {
 			return Dark
 		}
 		return Light
@@ -170,34 +182,21 @@ func plasmaPanel(configs, datas []string) Theme {
 	return Unknown
 }
 
-// iniValue returns key's value in section of an INI-style file, as KDE
-// writes them.
-func iniValue(path, section, key string) (string, bool) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", false
-	}
-	in := false
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") {
-			in = line == "["+section+"]"
-			continue
-		}
-		if !in {
-			continue
-		}
-		k, v, ok := strings.Cut(line, "=")
-		if ok && strings.TrimSpace(k) == key {
-			return strings.TrimSpace(v), true
-		}
-	}
-	return "", false
-}
-
-// configDirs lists the XDG config directories, the user's first.
 func configDirs() []string {
-	return xdgDirs("XDG_CONFIG_HOME", ".config", "XDG_CONFIG_DIRS", "/etc/xdg")
+	dirs := xdgDirs("XDG_CONFIG_HOME", ".config", "XDG_CONFIG_DIRS", "/etc/xdg")
+	// Plasma keeps the global theme's defaults in $XDG_CONFIG_HOME/kdedefaults
+	// and adds it to XDG_CONFIG_DIRS for the session. A tray started outside
+	// the session, as from a systemd unit that lacks the variable, would
+	// miss them, so add it after the user's own directory if it is absent.
+	if len(dirs) > 0 {
+		kd := filepath.Join(dirs[0], "kdedefaults")
+		if !slices.Contains(dirs, kd) {
+			if fi, err := os.Stat(kd); err == nil && fi.IsDir() {
+				dirs = slices.Insert(dirs, 1, kd)
+			}
+		}
+	}
+	return dirs
 }
 
 // dataDirs lists the XDG data directories, the user's first.
