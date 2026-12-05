@@ -159,13 +159,12 @@ func plasmaPanel(configs, datas []string) Theme {
 	if name == "" || strings.ContainsAny(name, "/\\") || name == "." || name == ".." {
 		return Unknown
 	}
-	// Plasma reads only the first colors file it finds. A color it lacks
-	// comes from the color scheme, which the caller asks the portal for.
+	// Plasma reads only the first colors file it finds, even one it cannot
+	// read. A color it lacks comes from the color scheme, which the caller
+	// asks the portal for.
 	for _, dir := range datas {
 		path := filepath.Join(dir, "plasma", "desktoptheme", name, "colors")
-		if f, err := os.Open(path); err != nil {
-			continue
-		} else if fi, err := f.Stat(); f.Close() != nil || err != nil || !fi.Mode().IsRegular() {
+		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
 		v, ok := kconfigValue([]string{path}, "Colors:Window", "BackgroundNormal")

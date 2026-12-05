@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -82,12 +83,35 @@ func TestPlasmaPanel(t *testing.T) {
 		t.Errorf("user theme copy without a window color: plasmaPanel = %v, want Unknown", got)
 	}
 	// A colors path that is not a regular file is skipped, as Plasma does.
-	os.Remove(filepath.Join(userData, "plasma", "desktoptheme", "openSUSEdark", "colors"))
-	os.Mkdir(filepath.Join(userData, "plasma", "desktoptheme", "openSUSEdark", "colors"), 0o755)
+	userColors := filepath.Join(userData, "plasma", "desktoptheme", "openSUSEdark", "colors")
+	if err := os.Remove(userColors); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(userColors, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if got := plasmaPanel(configs, datas); got != Dark {
 		t.Errorf("colors directory in the user copy: plasmaPanel = %v, want Dark from the system copy", got)
 	}
-	os.Remove(filepath.Join(userData, "plasma", "desktoptheme", "openSUSEdark", "colors"))
+	if err := os.Remove(userColors); err != nil {
+		t.Fatal(err)
+	}
+	// A FIFO is skipped too, instead of blocking the read.
+	if err := syscall.Mkfifo(userColors, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := plasmaPanel(configs, datas); got != Dark {
+		t.Errorf("colors FIFO in the user copy: plasmaPanel = %v, want Dark from the system copy", got)
+	}
+	if err := syscall.Mkfifo(filepath.Join(user, "plasmarc.fifo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := kconfigValue([]string{filepath.Join(user, "plasmarc.fifo")}, "Theme", "name"); ok {
+		t.Error("read a value from a FIFO")
+	}
+	if err := os.Remove(userColors); err != nil {
+		t.Fatal(err)
+	}
 	theme(userData, "openSUSEdark", "#31363b")
 	if got := plasmaPanel(configs, datas); got != Dark {
 		t.Errorf("hex color: plasmaPanel = %v, want Dark", got)
@@ -119,11 +143,15 @@ func TestKConfigValue(t *testing.T) {
 		{"immutable key", "[Theme]\nname=u\n", "[Theme]\nname[$i]=s\n", "s", true},
 		{"immutable file", "[Theme]\nname=u\n", "[$i]\n[Theme]\nname=s\n", "s", true},
 		{"immutable file after a default-group entry", "[Theme]\nname=u\n", "x=1\n[$i]\n[Theme]\nname=s\n", "s", true},
+		{"immutable file after a group", "[Theme]\nname=u\n", "[Other]\na=1\n[$i]\n[Theme]\nname=s\n", "s", true},
+		{"lock ends at the next header of the group", "", "[Theme][$i]\nother=1\n[Theme]\nname=a\nname=b\n", "b", true},
 		{"immutable key holds in its own file", "", "[Theme]\nname[$i]=s\nname=t\n", "s", true},
 		{"immutable group holds in its own file", "", "[Theme][$i]\nname=s\nname=t\n", "s", true},
 		{"immutable group without the key", "[Theme]\nname=u\n", "[Theme][$i]\nother=1\n", "", false},
 		{"expansion", "[Theme]\nname[$e]=${TRAY_TEST_THEME}\n", "", "fromenv", true},
 		{"literal dollar", "[Theme]\nname[$e]=a$$b\n", "", "a$b", true},
+		{"odd dollars kept", "[Theme]\nname[$e]=a$-b${c$(d)$\n", "", "a$-b${c$(d)$", true},
+		{"plain variable", "[Theme]\nname[$e]=x$TRAY_TEST_THEME.y\n", "", "xfromenv.y", true},
 		{"hex escape", "[Theme]\nname=my\\x2dtheme\n", "", "my-theme", true},
 		{"no expansion without the flag", "[Theme]\nname=$TRAY_TEST_THEME\n", "", "$TRAY_TEST_THEME", true},
 		{"localized key ignored", "[Theme]\nname[de]=x\nname[de][$i]=y\n", "[Theme]\nname=s\n", "s", true},

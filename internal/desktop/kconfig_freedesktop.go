@@ -23,26 +23,28 @@ func kconfigValue(paths []string, group, key string) (string, bool) {
 		locked bool
 	)
 	for i := len(paths) - 1; i >= 0 && !locked; i-- {
-		data, err := os.ReadFile(paths[i])
-		if err != nil {
+		data, ok := readRegular(paths[i])
+		if !ok {
 			continue
 		}
-		// top: no group header yet, where [$i] locks the whole file.
-		fileLocked, groupLocked, keyLocked, in, top := false, false, false, false, true
+		// fileLocked: a [$i] line, anywhere, locks the whole file.
+		// groupImm: the current header of the group is locked.
+		// groupLocked: some header of the group in this file was.
+		var fileLocked, groupImm, groupLocked, keyLocked, in bool
 		for _, line := range strings.Split(string(data), "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" || line[0] == '#' {
 				continue
 			}
 			if line[0] == '[' {
-				if top && line == "[$i]" {
-					fileLocked = true
+				if line == "[$i]" {
+					fileLocked, in = true, false
 					continue
 				}
-				top = false
 				name, imm := strings.CutSuffix(line, "[$i]")
 				in = name == "["+group+"]"
-				if in && imm {
+				groupImm = in && imm
+				if groupImm {
 					groupLocked = true
 				}
 				continue
@@ -68,7 +70,7 @@ func kconfigValue(paths []string, group, key string) (string, bool) {
 			}
 			// An immutable entry also holds against later ones in this
 			// file.
-			if strings.Contains(flags, "i") || groupLocked || fileLocked {
+			if strings.Contains(flags, "i") || groupImm || fileLocked {
 				keyLocked = true
 			}
 		}
@@ -101,19 +103,54 @@ func kconfigKey(k string) (name, flags string, ok bool) {
 	return name, flags, true
 }
 
-// kconfigExpand expands $VAR and ${VAR}, with $$ for a literal $. KConfig
-// would also run $(command); that is left as written.
+// kconfigExpand expands $VAR and ${VAR}, with $$ for a literal $.
+// Anything else after a $ is left as written, including $(command), which
+// KConfig would run.
 func kconfigExpand(v string) string {
-	parts := strings.Split(v, "$$")
-	for i, p := range parts {
-		parts[i] = os.Expand(p, func(name string) string {
-			if name == "" {
-				return "$"
-			}
-			return os.Getenv(name)
-		})
+	isName := func(c byte) bool {
+		return c == '_' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 	}
-	return strings.Join(parts, "$")
+	var b strings.Builder
+	for i := 0; i < len(v); i++ {
+		if v[i] != '$' || i+1 == len(v) {
+			b.WriteByte(v[i])
+			continue
+		}
+		switch c := v[i+1]; {
+		case c == '$':
+			b.WriteByte('$')
+			i++
+		case c == '{':
+			end := strings.IndexByte(v[i+2:], '}')
+			if end <= 0 {
+				b.WriteByte('$')
+				continue
+			}
+			b.WriteString(os.Getenv(v[i+2 : i+2+end]))
+			i += 2 + end
+		case isName(c):
+			j := i + 1
+			for j < len(v) && isName(v[j]) {
+				j++
+			}
+			b.WriteString(os.Getenv(v[i+1 : j]))
+			i = j - 1
+		default:
+			b.WriteByte('$')
+		}
+	}
+	return b.String()
+}
+
+// readRegular reads a config file, skipping anything that is not a regular
+// file, such as a FIFO that would block, and anything implausibly large.
+func readRegular(path string) ([]byte, bool) {
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 1<<20 {
+		return nil, false
+	}
+	data, err := os.ReadFile(path)
+	return data, err == nil
 }
 
 // kconfigUnescape undoes KConfig's escapes in a value.
