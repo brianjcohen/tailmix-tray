@@ -2,8 +2,10 @@
 // corners and centre are filled: an X of two lines of nodes crossing at this
 // machine. With an exit node all nine dots are filled. Offline, the X is
 // drawn as hollow rings, a shape rather than only a dimmer color, so it
-// reads at small sizes and in one-color menu bars. The bottom-right dot
-// turns amber when anything needs the user's attention.
+// reads at small sizes and in one-color menu bars. When anything needs the
+// user's attention, the bottom-right dot becomes an amber warning triangle:
+// a shape of its own, so it still shows where the host draws the icon in
+// one color, as macOS does.
 package icon
 
 import (
@@ -34,6 +36,13 @@ const (
 
 var amber = color.NRGBA{0xf2, 0xa1, 0x2c, 0xff}
 
+const (
+	pitch  = float64(Size) / 3    // spacing between dot centers
+	radius = float64(Size) * 0.12 // dot radius
+	stroke = float64(Size) * 0.05 // ring width when offline
+	rim    = float64(Size) * 0.03 // halo width around each mark, inside rings too
+)
+
 // Image draws the icon for state.
 func Image(state model.Icon, style Style) *image.NRGBA {
 	fg := color.NRGBA{0xf4, 0xf4, 0xf4, 0xff}
@@ -46,20 +55,18 @@ func Image(state model.Icon, style Style) *image.NRGBA {
 		fg = color.NRGBA{0, 0, 0, 0xff}
 		halo = color.NRGBA{}
 	}
-	const (
-		s      = float64(Size)
-		pitch  = s / 3    // spacing between dot centers
-		radius = s * 0.12 // dot radius
-		stroke = s * 0.06 // ring width when offline
-		rim    = s * 0.03 // halo width around each dot
-	)
 	img := image.NewNRGBA(image.Rect(0, 0, Size, Size))
 	paint(img, func(x, y float64) (color.NRGBA, bool) {
 		col, row := min(int(x/pitch), 2), min(int(y/pitch), 2)
 		d := math.Hypot(x-(float64(col)+0.5)*pitch, y-(float64(row)+0.5)*pitch)
 		if state.Alert && col == 2 && row == 2 {
-			if d <= radius*1.2 {
+			switch triangle(x-(2.5*pitch), y-(2.5*pitch)) {
+			case inside:
 				return amber, true
+			case edge:
+				if halo.A > 0 {
+					return halo, true
+				}
 			}
 			return color.NRGBA{}, false
 		}
@@ -72,6 +79,9 @@ func Image(state model.Icon, style Style) *image.NRGBA {
 			if d <= radius && d >= radius-stroke {
 				return fg, true
 			}
+			if d < radius-stroke && d >= radius-stroke-rim && halo.A > 0 {
+				return halo, true
+			}
 		default:
 			return color.NRGBA{}, false
 		}
@@ -81,6 +91,30 @@ func Image(state model.Icon, style Style) *image.NRGBA {
 		return color.NRGBA{}, false
 	})
 	return img
+}
+
+type place int
+
+const (
+	outside place = iota
+	edge          // within the halo's width of the shape
+	inside
+)
+
+// triangle places the point (dx, dy), relative to the alert cell's center,
+// against the warning triangle: point up, base down, a little larger than a
+// dot so it reads as a different shape.
+func triangle(dx, dy float64) place {
+	h := radius * 2.7 // height
+	top, base := -h*0.55, h*0.45
+	halfWidth := func(y float64) float64 { return (y - top) / (base - top) * h * 0.62 }
+	switch {
+	case dy >= top && dy <= base && math.Abs(dx) <= halfWidth(dy):
+		return inside
+	case dy >= top-rim && dy <= base+rim && math.Abs(dx) <= halfWidth(dy)+rim*1.3:
+		return edge
+	}
+	return outside
 }
 
 type shape int

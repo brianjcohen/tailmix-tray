@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image/color"
 	"image/png"
+	"math"
 	"testing"
 
 	"github.com/brianjcohen/tailmix-tray/internal/model"
@@ -12,11 +13,17 @@ import (
 func TestStates(t *testing.T) {
 	const (
 		near, mid, far = Size / 6, Size / 2, Size * 5 / 6 // dot centers
-		ringX          = 6                                // on the ring of a dot centered at Size/6 + 6
+		gapX           = (near + mid) / 2                 // between two dots in a row
+	)
+	var (
+		ringX = int(math.Floor(radius - stroke/2))       // on a ring, right of its center
+		haloX = int(math.Floor(radius + rim/2))          // in a dot's halo
+		holeX = int(math.Floor(radius - stroke - rim/2)) // in a ring's inner halo
 	)
 	xDots := [][2]int{{near, near}, {far, near}, {mid, mid}, {near, far}, {far, far}}
 	edgeDots := [][2]int{{mid, near}, {near, mid}, {far, mid}, {mid, far}}
 	opaque := func(c color.NRGBA) bool { return c.A == 0xff }
+	glyphs := []model.Glyph{model.Offline, model.Online, model.ExitNode}
 
 	for _, style := range []Style{ForDarkPanel, ForLightPanel, Template} {
 		at := func(glyph model.Glyph, alert bool, x, y int) color.NRGBA {
@@ -29,9 +36,11 @@ func TestStates(t *testing.T) {
 			}
 		}
 		for _, p := range edgeDots {
-			for _, dx := range []int{0, Size / 8} { // the dot, and its halo
-				if c := at(model.Online, false, p[0]+dx, p[1]); c.A != 0 {
-					t.Errorf("style %d: online edge dot %v+%d alpha %d, want empty", style, p, dx, c.A)
+			for _, g := range []model.Glyph{model.Online, model.Offline} {
+				for _, dx := range []int{0, haloX} { // the dot, and its halo
+					if c := at(g, false, p[0]+dx, p[1]); c.A != 0 {
+						t.Errorf("style %d glyph %d: edge dot %v+%d alpha %d, want empty", style, g, p, dx, c.A)
+					}
 				}
 			}
 			// With an exit node every dot is filled.
@@ -39,27 +48,47 @@ func TestStates(t *testing.T) {
 				t.Errorf("style %d: exit-node edge dot %v alpha %d, want filled", style, p, c.A)
 			}
 		}
-		// Offline: the X as rings, hollow in the middle, no edge dots.
-		for _, p := range xDots[:4] { // the alert covers the last
+		// The gap between dots stays clear, even with all nine.
+		for _, g := range glyphs {
+			if c := at(g, false, gapX, near); c.A != 0 {
+				t.Errorf("style %d glyph %d: gap between dots alpha %d, want clear", style, g, c.A)
+			}
+		}
+		// Offline: the X as rings, hollow in the middle.
+		for _, p := range xDots {
 			if c := at(model.Offline, false, p[0], p[1]); c.A != 0 {
 				t.Errorf("style %d: offline X dot %v center alpha %d, want hollow", style, p, c.A)
 			}
 			if c := at(model.Offline, false, p[0]+ringX, p[1]); !opaque(c) {
 				t.Errorf("style %d: offline X dot %v ring alpha %d, want drawn", style, p, c.A)
 			}
-		}
-		for _, p := range edgeDots {
-			if c := at(model.Offline, false, p[0], p[1]); c.A != 0 {
-				t.Errorf("style %d: offline edge dot %v alpha %d, want empty", style, p, c.A)
+			// Rings have a halo inside as well as out, except in Template.
+			c := at(model.Offline, false, p[0]+holeX, p[1])
+			if hasHalo := style != Template; (c.A != 0) != hasHalo {
+				t.Errorf("style %d: offline X dot %v inner halo alpha %d", style, p, c.A)
 			}
 		}
-		// The alert turns the bottom-right dot amber in every state.
-		for _, g := range []model.Glyph{model.Offline, model.Online, model.ExitNode} {
+
+		// The alert replaces the bottom-right dot with a triangle, in every
+		// state: amber in its body, wide at the base and narrow at the top,
+		// so it differs from a dot in shape as well as color.
+		for _, g := range glyphs {
 			if c := at(g, true, far, far); c != amber {
-				t.Errorf("style %d glyph %d: alert dot = %v, want amber", style, g, c)
+				t.Errorf("style %d glyph %d: alert body = %v, want amber", style, g, c)
+			}
+			if c := at(g, true, far+10, far+8); c != amber {
+				t.Errorf("style %d glyph %d: alert base corner = %v, want amber", style, g, c)
+			}
+			if c := at(g, true, far-5, far-7); opaque(c) {
+				t.Errorf("style %d glyph %d: alert drawn beside its top, where a dot would be", style, g)
 			}
 			if c := at(g, false, far, far); c == amber {
 				t.Errorf("style %d glyph %d: amber without an alert", style, g)
+			}
+			// Its outline, as around every other mark (#7).
+			c := at(g, true, far, far+int(math.Floor(radius*2.7*0.45+rim/2)))
+			if hasHalo := style != Template; (c.A != 0 && c != amber) != hasHalo {
+				t.Errorf("style %d glyph %d: alert outline = %v", style, g, c)
 			}
 		}
 	}
