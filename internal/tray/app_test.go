@@ -111,7 +111,7 @@ func TestOfferGrant(t *testing.T) {
 
 	// Starting over, as after a grant, checks again even for the same list.
 	settled = lookups.Load()
-	a.forgetOperators()
+	a.forgetOperators(false)
 	a.offerGrant([]string{"flaky"})
 	for deadline := time.Now().Add(5 * time.Second); ; {
 		a.ops.mu.Lock()
@@ -154,7 +154,7 @@ func TestOfferGrant(t *testing.T) {
 	b.offerGrant(ops)
 	waitFor(t, "the first check", func() bool { return bobLookups.Load() > 0 })
 	granted.Store(true)
-	b.forgetOperators()
+	b.forgetOperators(false)
 	close(gate)
 	// Let the old check finish before the next update, as when the grant's
 	// own refresh comes later.
@@ -210,7 +210,7 @@ func TestOfferGrant(t *testing.T) {
 	d.offerGrant(ops2)
 	waitFor(t, "the first check", func() bool { return carolLookups.Load() > 0 })
 	granted2.Store(true)
-	d.forgetOperators()
+	d.forgetOperators(false)
 	if d.offerGrant(ops2) {
 		t.Fatal("offered while the old check was running")
 	}
@@ -265,12 +265,7 @@ func TestGrantControl(t *testing.T) {
 	var mu sync.Mutex
 	operators := []string{"sam"}
 	setOps := func(ops ...string) { mu.Lock(); operators = ops; mu.Unlock() }
-	var down atomic.Bool // tailmixd is restarting
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if down.Load() {
-			http.Error(w, "restarting", http.StatusServiceUnavailable)
-			return
-		}
 		mu.Lock()
 		defer mu.Unlock()
 		json.NewEncoder(w).Encode(map[string][]string{"operators": operators})
@@ -363,5 +358,22 @@ func TestGrantControl(t *testing.T) {
 		}
 	}
 	alexDown.Store(false)
-	down.Store(false)
+
+	// After a grant that worked, the answer from before it is dropped,
+	// even for a list an update fetched before the grant, and the list
+	// the grant left surely admits the account.
+	if !settle("sam") {
+		t.Fatal("not offered to a non-operator")
+	}
+	grantErr = nil
+	setOps("sam", "alex")
+	if err := a.grantControl(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if a.offerGrant([]string{"sam"}) {
+		t.Error("offered on the answer from before a grant that worked")
+	}
+	if settle("sam", "alex") {
+		t.Error("offered after a grant that worked")
+	}
 }

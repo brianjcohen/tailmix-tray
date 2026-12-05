@@ -271,7 +271,8 @@ func (a *App) offerGrant(ops []string) bool {
 
 // listsAccount reports whether ops names the account itself, as
 // -add-operator adds it: "name" or "user:name". ("uid:N" needs no lookup,
-// so its answer is never unsure.)
+// so its answer is never unsure.) It compares names exactly: another name
+// for the same user, such as an alias, does not count.
 func (a *App) listsAccount(ops []string) bool {
 	return slices.ContainsFunc(ops, func(op string) bool {
 		return op == a.account.Name || op == "user:"+a.account.Name
@@ -281,13 +282,16 @@ func (a *App) listsAccount(ops []string) bool {
 // forgetOperators makes the next update check tailmixd's operator list
 // from the start, even if it has not changed, as after a grant attempt.
 // Any check already running is discarded. The answer on show stays until
-// the new one comes: a grant that worked adds the account to the list,
-// which drops it.
-func (a *App) forgetOperators() {
+// the new one comes, except after a grant that worked (granted): that
+// answer no longer holds, even for a list fetched before the grant.
+func (a *App) forgetOperators(granted bool) {
 	c := &a.ops
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.stale = true
+	if granted {
+		c.known = false
+	}
 	c.gen++
 	if c.timer != nil {
 		c.timer.Stop()
@@ -396,7 +400,7 @@ func (a *App) grantControl(ctx context.Context) error {
 	}
 	// Whatever happened, the account's standing may have changed, even
 	// with the list unchanged: check again.
-	a.forgetOperators()
+	a.forgetOperators(err == nil)
 	return err
 }
 
