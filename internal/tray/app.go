@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -238,19 +239,7 @@ type operatorCheck struct {
 	tries   int
 	timer   *time.Timer
 
-	// trusted is the operator list a successful grant left, as fetched
-	// right after it. If the answer for that list is unsure, as when the
-	// account was in it already but a lookup failed, the grant is trusted
-	// over it and the offer stays hidden: another click would only ask for
-	// the password again.
-	// If that fetch failed, pending trusts the next list checked instead.
-	// The trust ends with a sure answer for its list, or once its list has
-	// been answered and a different one comes.
-	trusted     string
-	hasTrusted  bool
-	trustedSeen bool
-	pending     bool
-	hideUntil   time.Time
+	hideUntil time.Time
 }
 
 func joinOps(ops []string) string { return strings.Join(ops, "\x00") }
@@ -271,29 +260,34 @@ func (a *App) offerGrant(ops []string) bool {
 	if time.Now().Before(c.hideUntil) {
 		return false
 	}
-	if c.hasTrusted && c.key == c.trusted && !c.sure {
+	// An unsure answer for a list that names the account itself, as every
+	// grant leaves it, is taken as yes: the name failed to resolve, and
+	// another click would only ask for the password again.
+	if c.known && !c.sure && a.listsAccount(c.ops) {
 		return false
 	}
 	return c.known && !c.is
 }
 
+// listsAccount reports whether ops names the account itself, as
+// -add-operator adds it: "name" or "user:name". ("uid:N" needs no lookup,
+// so its answer is never unsure.)
+func (a *App) listsAccount(ops []string) bool {
+	return slices.ContainsFunc(ops, func(op string) bool {
+		return op == a.account.Name || op == "user:"+a.account.Name
+	})
+}
+
 // forgetOperators makes the next update check tailmixd's operator list
 // from the start, even if it has not changed, as after a grant attempt.
 // Any check already running is discarded. The answer on show stays until
-// the new one comes: a grant that worked changes the list, which drops it.
-// granted says the grant reported success, and left is the operator list
-// it left, or nil if that could not be fetched.
-func (a *App) forgetOperators(granted bool, left []string) {
+// the new one comes: a grant that worked adds the account to the list,
+// which drops it.
+func (a *App) forgetOperators() {
 	c := &a.ops
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.stale = true
-	if granted {
-		// The answer from before the grant no longer holds.
-		c.known = false
-		c.hasTrusted, c.trustedSeen, c.pending = left != nil, false, left == nil
-		c.trusted = joinOps(left)
-	}
 	c.gen++
 	if c.timer != nil {
 		c.timer.Stop()
@@ -307,12 +301,6 @@ func (a *App) recheckLocked(key string, ops []string) {
 	c := &a.ops
 	if c.key != key {
 		c.known = false
-		if c.hasTrusted && c.trustedSeen && key != c.trusted {
-			c.hasTrusted = false
-		}
-	}
-	if c.pending {
-		c.trusted, c.hasTrusted, c.trustedSeen, c.pending = key, true, false, false
 	}
 	c.key, c.ops, c.tries, c.stale = key, ops, 0, false
 	c.gen++
@@ -359,12 +347,6 @@ func (a *App) checkOperator(gen int, ops []string) {
 	c.tries++
 	if sure || c.tries >= opsRetryTries {
 		c.known, c.is, c.sure = true, is, sure
-		if c.hasTrusted && c.key == c.trusted {
-			c.trustedSeen = true
-			if sure {
-				c.hasTrusted = false // Nothing left to overrule.
-			}
-		}
 	}
 	if sure {
 		return
@@ -406,19 +388,15 @@ func (a *App) grantControl(ctx context.Context) error {
 		// the root program still at work: don't offer again meanwhile.
 		a.hideOffer(grantSettle)
 	}
-	var left []string
-	switch {
-	case err == nil:
-		left = a.fetchOperators()
-	case !errors.Is(err, desktop.ErrTimedOut):
+	if err != nil && !errors.Is(err, desktop.ErrTimedOut) {
 		if ops := a.fetchOperators(); ops != nil && a.admits(ops) {
 			a.logf("make %s a tailmix operator: %v; it is one now", a.account.Name, err)
-			err, left = nil, ops
+			err = nil
 		}
 	}
 	// Whatever happened, the account's standing may have changed, even
 	// with the list unchanged: check again.
-	a.forgetOperators(err == nil, left)
+	a.forgetOperators()
 	return err
 }
 
