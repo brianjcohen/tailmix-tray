@@ -1,7 +1,7 @@
 // Package icon draws the tray icon: a 3×3 grid of dots with the corners and
 // the centre lit, an X of two lines of nodes crossing at this machine. All
-// nine dots light up when traffic leaves through an exit node, all of them
-// are faint when offline, and the bottom-right dot turns amber when anything
+// nine dots light up when traffic leaves through an exit node, only a faint
+// X remains when offline, and the bottom-right dot turns amber when anything
 // needs the user's attention.
 package icon
 
@@ -71,6 +71,12 @@ func Image(state model.Icon, style Style) *image.NRGBA {
 			}
 			return color.NRGBA{}, false
 		}
+		xDot := (col+row)%2 == 0 // corners and centre
+		if state.Glyph == model.Offline && !xDot {
+			// Offline keeps only a faint X, so it never shows a full grid
+			// of faint dots like Tailscale's disconnected icon.
+			return color.NRGBA{}, false
+		}
 		switch {
 		case d <= radius:
 			if lit(state.Glyph, col, row) {
@@ -87,7 +93,7 @@ func Image(state model.Icon, style Style) *image.NRGBA {
 
 // lit reports whether the dot in column col and row row is drawn at full
 // strength for glyph: the X when online, every dot with an exit node, none
-// offline.
+// offline (when only the X is drawn, faint).
 func lit(glyph model.Glyph, col, row int) bool {
 	switch glyph {
 	case model.ExitNode:

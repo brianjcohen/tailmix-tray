@@ -32,9 +32,22 @@ func TestStates(t *testing.T) {
 			t.Errorf("exit-node edge dot %v alpha %d, want lit", p, c.A)
 		}
 	}
-	// Offline: every dot is faint, the X included.
-	if c := at(model.Offline, false, ForDarkPanel, mid, mid); full(c) || c.A == 0 {
-		t.Errorf("offline centre alpha %d, want faint", c.A)
+	// Offline: only the X remains, faint; the edge dots and their halos
+	// are gone.
+	for _, p := range [][2]int{{near, near}, {mid, mid}, {far, far}} {
+		if c := at(model.Offline, false, ForDarkPanel, p[0], p[1]); full(c) || c.A == 0 {
+			t.Errorf("offline X dot %v alpha %d, want faint", p, c.A)
+		}
+	}
+	for _, p := range [][2]int{{mid, near}, {near, mid}, {far, mid}, {mid, far}} {
+		for _, dx := range []int{0, Size / 8} { // centre, and the halo's edge
+			if c := at(model.Offline, false, ForDarkPanel, p[0]+dx, p[1]); c.A != 0 {
+				t.Errorf("offline edge dot %v+%d alpha %d, want empty", p, dx, c.A)
+			}
+		}
+	}
+	if c := at(model.Offline, true, ForDarkPanel, far, far); c != amber {
+		t.Errorf("offline alert dot = %v, want amber", c)
 	}
 	// Between dots stays clear.
 	if c := at(model.ExitNode, false, ForDarkPanel, Size/3, Size/3); c.A != 0 {

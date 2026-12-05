@@ -16,7 +16,7 @@ The icon is a 3×3 grid of dots:
 
 | Icon | Meaning |
 | --- | --- |
-| All dots faint | tailmixd is not running or is down, or no profile is connected |
+| A faint X, no other dots | tailmixd is not running or is down, or no profile is connected |
 | Corners and centre lit, an X | At least one profile is connected |
 | All dots lit | Traffic leaves through an exit node |
 | Bottom-right dot amber | Something needs you: a profile needs login or failed, tailmixd reported a warning, or the exit node is not working |
