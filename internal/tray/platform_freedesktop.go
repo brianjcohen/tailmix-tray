@@ -130,18 +130,20 @@ func isClosed(c <-chan struct{}) bool {
 
 // tryTimeout bounds one registration with a tray host, and the check for a
 // host after a failed one.
-const tryTimeout = 5 * time.Second
+var tryTimeout = 5 * time.Second
 
 // hostPresent reports whether a tray host is running. Tests replace it.
 var hostPresent = func(ctx context.Context, conn *dbus.Conn) (bool, error) {
 	var owned bool
-	err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", 0, watcherName).Store(&owned)
+	err := conn.BusObject().CallWithContext(ctx, "org.freedesktop.DBus.NameHasOwner", dbus.FlagNoAutoStart, watcherName).Store(&owned)
 	return owned, err
 }
 
-// registerItem registers the item with the tray host. Tests replace it.
+// registerItem registers the item with the tray host. It never asks the
+// bus to start a host: with none running, the call fails with
+// ServiceUnknown. Tests replace it.
 var registerItem = func(ctx context.Context, conn *dbus.Conn) error {
-	return conn.Object(watcherName, watcherPath).CallWithContext(ctx, watcherName+".RegisterStatusNotifierItem", 0, itemPath).Err
+	return conn.Object(watcherName, watcherPath).CallWithContext(ctx, watcherName+".RegisterStatusNotifierItem", dbus.FlagNoAutoStart, itemPath).Err
 }
 
 // tryResult is how a try to register went.
@@ -165,10 +167,20 @@ func tryRegister(ctx context.Context, conn *dbus.Conn) (tryResult, error) {
 	if errors.As(err, &dbusErr) && dbusErr.Name == "org.freedesktop.DBus.Error.ServiceUnknown" {
 		return noHost, err
 	}
-	if ctx.Err() != nil {
+	// A try that ran out of time still asks, with time of its own, unless
+	// it was stopped.
+	if ctx.Err() == context.Canceled {
 		return retry, err
 	}
-	if owned, perr := hostPresent(ctx, conn); perr == nil && !owned {
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tryTimeout)
+	defer cancel()
+	stopped := context.AfterFunc(ctx, func() {
+		if ctx.Err() == context.Canceled {
+			cancel()
+		}
+	})
+	defer stopped()
+	if owned, perr := hostPresent(pctx, conn); perr == nil && !owned {
 		return noHost, err
 	}
 	return retry, err

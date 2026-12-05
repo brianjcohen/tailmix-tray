@@ -111,7 +111,7 @@ func TestOfferGrant(t *testing.T) {
 
 	// Starting over, as after a grant, checks again even for the same list.
 	settled = lookups.Load()
-	a.forgetOperators(false)
+	a.forgetOperators(nil)
 	a.offerGrant([]string{"flaky"})
 	for deadline := time.Now().Add(5 * time.Second); ; {
 		a.ops.mu.Lock()
@@ -154,7 +154,7 @@ func TestOfferGrant(t *testing.T) {
 	b.offerGrant(ops)
 	waitFor(t, "the first check", func() bool { return bobLookups.Load() > 0 })
 	granted.Store(true)
-	b.forgetOperators(false)
+	b.forgetOperators(nil)
 	close(gate)
 	// Let the old check finish before the next update, as when the grant's
 	// own refresh comes later.
@@ -210,7 +210,7 @@ func TestOfferGrant(t *testing.T) {
 	d.offerGrant(ops2)
 	waitFor(t, "the first check", func() bool { return carolLookups.Load() > 0 })
 	granted2.Store(true)
-	d.forgetOperators(false)
+	d.forgetOperators(nil)
 	if d.offerGrant(ops2) {
 		t.Fatal("offered while the old check was running")
 	}
@@ -260,7 +260,7 @@ func TestGrantControl(t *testing.T) {
 		opsRetryWait, opsRetryMax, opsRetryTries, grantSettle = wait, most, tries, settleFor
 	}(opsRetryWait, opsRetryMax, opsRetryTries, grantSettle)
 	opsRetryWait, opsRetryMax, opsRetryTries = 10*time.Millisecond, 20*time.Millisecond, 2
-	grantSettle = 200 * time.Millisecond
+	grantSettle = time.Hour // The test ends the wait itself.
 
 	var mu sync.Mutex
 	operators := []string{"sam"}
@@ -329,7 +329,10 @@ func TestGrantControl(t *testing.T) {
 	if settle("sam") {
 		t.Error("offered again right after a timed-out prompt")
 	}
-	time.Sleep(grantSettle)
+	for len(a.refresh) > 0 {
+		<-a.refresh
+	}
+	a.hideOffer(10 * time.Millisecond) // End the wait soon.
 	select {
 	case <-a.refresh:
 	case <-time.After(5 * time.Second):
@@ -345,9 +348,13 @@ func TestGrantControl(t *testing.T) {
 		t.Fatal("unsure answer not shown after its tries")
 	}
 	grantErr = nil
+	setOps("flaky")
 	if err := a.grantControl(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	// An update that fetched the list before the grant lands afterwards;
+	// the trust stays with the list the grant left.
+	settle("sam")
 	if settle("flaky") {
 		t.Error("offered again after a grant, on an unsure answer")
 	}

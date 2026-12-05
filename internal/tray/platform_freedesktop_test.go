@@ -124,6 +124,27 @@ func TestRegisterNoHost(t *testing.T) {
 	stop()
 }
 
+func TestRegisterTimeoutNoHost(t *testing.T) {
+	defer restoreRegistration()()
+	defer func(d time.Duration) { tryTimeout = d }(tryTimeout)
+	registerWait, registerMaxWait, tryTimeout = 10*time.Millisecond, 10*time.Millisecond, 20*time.Millisecond
+	sessionBus(t)
+	// A try that runs out of time, as with a hung activation, still asks
+	// whether a host is there, and stops if none is.
+	var attempts atomic.Int32
+	registerItem = func(ctx context.Context, _ *dbus.Conn) error {
+		attempts.Add(1)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	_, stop := runRegister(t)
+	time.Sleep(50 * registerWait)
+	if n := attempts.Load(); n != 1 {
+		t.Errorf("%d tries with no host, want 1", n)
+	}
+	stop()
+}
+
 func TestRegisterSlowHost(t *testing.T) {
 	defer restoreRegistration()()
 	registerWait, registerMaxWait = 10*time.Millisecond, 10*time.Millisecond
