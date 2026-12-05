@@ -1,8 +1,9 @@
-// Package icon draws the tray icon: a 3×3 grid of dots with the corners and
-// the centre lit, an X of two lines of nodes crossing at this machine. All
-// nine dots light up when traffic leaves through an exit node, only a faint
-// X remains when offline, and the bottom-right dot turns amber when anything
-// needs the user's attention.
+// Package icon draws the tray icon from a 3×3 grid of dots. Connected, the
+// corners and centre are filled: an X of two lines of nodes crossing at this
+// machine. With an exit node all nine dots are filled. Offline, the X is
+// drawn as hollow rings, a shape rather than only a dimmer color, so it
+// reads at small sizes and in one-color menu bars. The bottom-right dot
+// turns amber when anything needs the user's attention.
 package icon
 
 import (
@@ -45,20 +46,11 @@ func Image(state model.Icon, style Style) *image.NRGBA {
 		fg = color.NRGBA{0, 0, 0, 0xff}
 		halo = color.NRGBA{}
 	}
-	if state.Glyph == model.Offline {
-		halo.A /= 2
-	}
-
-	faint := fg
-	faint.A = 0x55
-	if style == Template {
-		faint.A = 0x48
-	}
-
 	const (
 		s      = float64(Size)
 		pitch  = s / 3    // spacing between dot centers
 		radius = s * 0.12 // dot radius
+		stroke = s * 0.06 // ring width when offline
 		rim    = s * 0.03 // halo width around each dot
 	)
 	img := image.NewNRGBA(image.Rect(0, 0, Size, Size))
@@ -71,19 +63,19 @@ func Image(state model.Icon, style Style) *image.NRGBA {
 			}
 			return color.NRGBA{}, false
 		}
-		xDot := (col+row)%2 == 0 // corners and centre
-		if state.Glyph == model.Offline && !xDot {
-			// Offline keeps only a faint X, so it never shows a full grid
-			// of faint dots like Tailscale's disconnected icon.
-			return color.NRGBA{}, false
-		}
-		switch {
-		case d <= radius:
-			if lit(state.Glyph, col, row) {
+		switch dotShape(state.Glyph, col, row) {
+		case filled:
+			if d <= radius {
 				return fg, true
 			}
-			return faint, true
-		case d <= radius+rim && halo.A > 0:
+		case ring:
+			if d <= radius && d >= radius-stroke {
+				return fg, true
+			}
+		default:
+			return color.NRGBA{}, false
+		}
+		if d > radius && d <= radius+rim && halo.A > 0 {
 			return halo, true
 		}
 		return color.NRGBA{}, false
@@ -91,17 +83,28 @@ func Image(state model.Icon, style Style) *image.NRGBA {
 	return img
 }
 
-// lit reports whether the dot in column col and row row is drawn at full
-// strength for glyph: the X when online, every dot with an exit node, none
-// offline (when only the X is drawn, faint).
-func lit(glyph model.Glyph, col, row int) bool {
-	switch glyph {
-	case model.ExitNode:
-		return true
-	case model.Offline:
-		return false
+type shape int
+
+const (
+	none shape = iota
+	filled
+	ring
+)
+
+// dotShape returns how the dot in column col and row row is drawn for
+// glyph: the X filled when online, all nine filled with an exit node, and
+// the X as rings offline.
+func dotShape(glyph model.Glyph, col, row int) shape {
+	if glyph == model.ExitNode {
+		return filled
 	}
-	return (col+row)%2 == 0 // corners and centre
+	if (col+row)%2 != 0 { // not a corner or the centre
+		return none
+	}
+	if glyph == model.Offline {
+		return ring
+	}
+	return filled
 }
 
 // PNG returns the icon for state encoded as PNG.

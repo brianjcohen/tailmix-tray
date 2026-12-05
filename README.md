@@ -12,13 +12,13 @@ It is not part of tailmix and is not affiliated with Tailscale.
 
 ## What it shows
 
-The icon is a 3×3 grid of dots:
+The icon is drawn from a 3×3 grid of dots:
 
 | Icon | Meaning |
 | --- | --- |
-| A faint X, no other dots | tailmixd is not running or is down, or no profile is connected |
-| Corners and centre lit, an X | At least one profile is connected |
-| All dots lit | Traffic leaves through an exit node |
+| An X of hollow rings | tailmixd is not running or is down, or no profile is connected |
+| A solid X: the corners and centre | At least one profile is connected |
+| All nine dots | Traffic leaves through an exit node |
 | Bottom-right dot amber | Something needs you: a profile needs login or failed, tailmixd reported a warning, or the exit node is not working |
 
 The menu has:

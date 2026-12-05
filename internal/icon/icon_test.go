@@ -10,59 +10,62 @@ import (
 )
 
 func TestStates(t *testing.T) {
-	at := func(glyph model.Glyph, alert bool, style Style, x, y int) color.NRGBA {
-		return Image(model.Icon{Glyph: glyph, Alert: alert}, style).NRGBAAt(x, y)
-	}
 	const (
 		near, mid, far = Size / 6, Size / 2, Size * 5 / 6 // dot centers
+		ringX          = 6                                // on the ring of a dot centered at Size/6 + 6
 	)
-	full := func(c color.NRGBA) bool { return c.A == 0xff }
+	xDots := [][2]int{{near, near}, {far, near}, {mid, mid}, {near, far}, {far, far}}
+	edgeDots := [][2]int{{mid, near}, {near, mid}, {far, mid}, {mid, far}}
+	opaque := func(c color.NRGBA) bool { return c.A == 0xff }
 
-	// Online: the X (corners and centre) is lit, the edge dots are faint.
-	for _, p := range [][2]int{{near, near}, {far, near}, {mid, mid}, {near, far}, {far, far}} {
-		if c := at(model.Online, false, ForDarkPanel, p[0], p[1]); !full(c) {
-			t.Errorf("online dot %v alpha %d, want lit", p, c.A)
+	for _, style := range []Style{ForDarkPanel, ForLightPanel, Template} {
+		at := func(glyph model.Glyph, alert bool, x, y int) color.NRGBA {
+			return Image(model.Icon{Glyph: glyph, Alert: alert}, style).NRGBAAt(x, y)
 		}
-	}
-	for _, p := range [][2]int{{mid, near}, {near, mid}, {far, mid}, {mid, far}} {
-		if c := at(model.Online, false, ForDarkPanel, p[0], p[1]); full(c) || c.A == 0 {
-			t.Errorf("online edge dot %v alpha %d, want faint", p, c.A)
+		// Online: the X is filled; the edge dots, halos included, are gone.
+		for _, p := range xDots {
+			if c := at(model.Online, false, p[0], p[1]); !opaque(c) {
+				t.Errorf("style %d: online X dot %v alpha %d, want filled", style, p, c.A)
+			}
 		}
-		if c := at(model.ExitNode, false, ForDarkPanel, p[0], p[1]); !full(c) {
-			t.Errorf("exit-node edge dot %v alpha %d, want lit", p, c.A)
+		for _, p := range edgeDots {
+			for _, dx := range []int{0, Size / 8} { // the dot, and its halo
+				if c := at(model.Online, false, p[0]+dx, p[1]); c.A != 0 {
+					t.Errorf("style %d: online edge dot %v+%d alpha %d, want empty", style, p, dx, c.A)
+				}
+			}
+			// With an exit node every dot is filled.
+			if c := at(model.ExitNode, false, p[0], p[1]); !opaque(c) {
+				t.Errorf("style %d: exit-node edge dot %v alpha %d, want filled", style, p, c.A)
+			}
 		}
-	}
-	// Offline: only the X remains, faint; the edge dots and their halos
-	// are gone.
-	for _, p := range [][2]int{{near, near}, {mid, mid}, {far, far}} {
-		if c := at(model.Offline, false, ForDarkPanel, p[0], p[1]); full(c) || c.A == 0 {
-			t.Errorf("offline X dot %v alpha %d, want faint", p, c.A)
+		// Offline: the X as rings, hollow in the middle, no edge dots.
+		for _, p := range xDots[:4] { // the alert covers the last
+			if c := at(model.Offline, false, p[0], p[1]); c.A != 0 {
+				t.Errorf("style %d: offline X dot %v center alpha %d, want hollow", style, p, c.A)
+			}
+			if c := at(model.Offline, false, p[0]+ringX, p[1]); !opaque(c) {
+				t.Errorf("style %d: offline X dot %v ring alpha %d, want drawn", style, p, c.A)
+			}
 		}
-	}
-	for _, p := range [][2]int{{mid, near}, {near, mid}, {far, mid}, {mid, far}} {
-		for _, dx := range []int{0, Size / 8} { // centre, and the halo's edge
-			if c := at(model.Offline, false, ForDarkPanel, p[0]+dx, p[1]); c.A != 0 {
-				t.Errorf("offline edge dot %v+%d alpha %d, want empty", p, dx, c.A)
+		for _, p := range edgeDots {
+			if c := at(model.Offline, false, p[0], p[1]); c.A != 0 {
+				t.Errorf("style %d: offline edge dot %v alpha %d, want empty", style, p, c.A)
+			}
+		}
+		// The alert turns the bottom-right dot amber in every state.
+		for _, g := range []model.Glyph{model.Offline, model.Online, model.ExitNode} {
+			if c := at(g, true, far, far); c != amber {
+				t.Errorf("style %d glyph %d: alert dot = %v, want amber", style, g, c)
+			}
+			if c := at(g, false, far, far); c == amber {
+				t.Errorf("style %d glyph %d: amber without an alert", style, g)
 			}
 		}
 	}
-	if c := at(model.Offline, true, ForDarkPanel, far, far); c != amber {
-		t.Errorf("offline alert dot = %v, want amber", c)
-	}
-	// Between dots stays clear.
-	if c := at(model.ExitNode, false, ForDarkPanel, Size/3, Size/3); c.A != 0 {
-		t.Errorf("gap between dots alpha %d, want empty", c.A)
-	}
 
-	if c := at(model.Online, true, ForLightPanel, far, far); c != amber {
-		t.Errorf("alert dot = %v, want amber", c)
-	}
-	if c := at(model.Online, false, ForLightPanel, far, far); c == amber {
-		t.Error("alert dot drawn without an alert")
-	}
-
-	light := at(model.Online, false, ForLightPanel, mid, mid)
-	dark := at(model.Online, false, ForDarkPanel, mid, mid)
+	light := Image(model.Icon{Glyph: model.Online}, ForLightPanel).NRGBAAt(mid, mid)
+	dark := Image(model.Icon{Glyph: model.Online}, ForDarkPanel).NRGBAAt(mid, mid)
 	if light.R >= dark.R {
 		t.Errorf("glyph for a light panel (%v) is not darker than for a dark one (%v)", light, dark)
 	}
