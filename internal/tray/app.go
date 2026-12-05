@@ -216,6 +216,9 @@ var (
 	opsRetryWait  = 30 * time.Second
 	opsRetryMax   = 5 * time.Minute
 	opsRetryTries = 5
+	// grantSettle is how long the offer stays hidden after a password
+	// prompt timed out: the root program may still be adding the operator.
+	grantSettle = 30 * time.Second
 )
 
 // operatorCheck is the answer to whether the account is an operator, for
@@ -230,9 +233,19 @@ type operatorCheck struct {
 	stale   bool // check again even if the list is the same
 	known   bool // is holds an answer to show
 	is      bool
+	sure    bool // the answer on show did not depend on a failed lookup
 	running bool
 	tries   int
 	timer   *time.Timer
+
+	// After a grant that reported success, the first list checked is the
+	// one it left. If its answer is unsure, as when the account was in the
+	// list already but a lookup failed, the grant is trusted over it and
+	// the offer stays hidden: another click would only ask for the
+	// password again.
+	granted    bool // a grant succeeded and its list is not checked yet
+	trustGrant bool // the list being checked is the one it left
+	hideUntil  time.Time
 }
 
 func joinOps(ops []string) string { return strings.Join(ops, "\x00") }
@@ -250,6 +263,12 @@ func (a *App) offerGrant(ops []string) bool {
 	if key := joinOps(ops); c.key != key || c.gen == 0 || c.stale {
 		a.recheckLocked(key, ops)
 	}
+	if time.Now().Before(c.hideUntil) {
+		return false
+	}
+	if c.trustGrant && !c.sure {
+		return false
+	}
 	return c.known && !c.is
 }
 
@@ -257,11 +276,15 @@ func (a *App) offerGrant(ops []string) bool {
 // from the start, even if it has not changed, as after a grant attempt.
 // Any check already running is discarded. The answer on show stays until
 // the new one comes: a grant that worked changes the list, which drops it.
-func (a *App) forgetOperators() {
+// granted says the grant reported success.
+func (a *App) forgetOperators(granted bool) {
 	c := &a.ops
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.stale = true
+	if granted {
+		c.granted = true
+	}
 	c.gen++
 	if c.timer != nil {
 		c.timer.Stop()
@@ -274,7 +297,11 @@ func (a *App) forgetOperators() {
 func (a *App) recheckLocked(key string, ops []string) {
 	c := &a.ops
 	if c.key != key {
-		c.known = false
+		c.known, c.trustGrant = false, false
+	}
+	if c.granted {
+		// The answer from before the grant no longer holds.
+		c.granted, c.trustGrant, c.known = false, true, false
 	}
 	c.key, c.ops, c.tries, c.stale = key, ops, 0, false
 	c.gen++
@@ -320,20 +347,70 @@ func (a *App) checkOperator(gen int, ops []string) {
 	}
 	c.tries++
 	if sure || c.tries >= opsRetryTries {
-		c.known, c.is = true, is
+		c.known, c.is, c.sure = true, is, sure
 	}
 	if sure {
 		return
 	}
 	wait := min(opsRetryWait<<min(c.tries-1, 16), opsRetryMax)
-	c.timer = time.AfterFunc(wait, func() {
+	var t *time.Timer
+	t = time.AfterFunc(wait, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.gen == gen && !a.stopped() {
+		if c.timer == t {
 			c.timer = nil
+		}
+		if c.gen == gen && !a.stopped() {
 			a.startCheckLocked()
 		}
 	})
+	c.timer = t
+}
+
+// hideOffer keeps the offer hidden for d, then refreshes.
+func (a *App) hideOffer(d time.Duration) {
+	c := &a.ops
+	c.mu.Lock()
+	c.hideUntil = time.Now().Add(d)
+	c.mu.Unlock()
+	time.AfterFunc(d, a.poke)
+}
+
+// grantControl runs a.grant and settles the operator check around it. A
+// grant that failed but left the account an operator, as when the root
+// program's reply was lost, counts as done.
+func (a *App) grantControl(ctx context.Context) error {
+	err := a.grant(ctx)
+	switch {
+	case errors.Is(err, desktop.ErrCanceled):
+		return err
+	case errors.Is(err, desktop.ErrTimedOut):
+		// The prompt may have been answered just as it timed out, with
+		// the root program still at work: don't offer again meanwhile.
+		a.hideOffer(grantSettle)
+	case err != nil:
+		if a.isOperatorNow() {
+			a.logf("make %s a tailmix operator: %v; it is one now", a.account.Name, err)
+			err = nil
+		}
+	}
+	// Whatever happened, the account's standing may have changed, even
+	// with the list unchanged: check again.
+	a.forgetOperators(err == nil)
+	return err
+}
+
+// isOperatorNow reports whether tailmixd's current operator list surely
+// admits the account.
+func (a *App) isOperatorNow() bool {
+	ctx, cancel := context.WithTimeout(a.ctx, fetchTimeout)
+	defer cancel()
+	ops, err := a.client.Operators(ctx)
+	if err != nil {
+		return false
+	}
+	is, sure := daemon.CheckOperator(ops, *a.account, a.resolve)
+	return is && sure
 }
 
 // update fetches tailmixd's state and shows it.

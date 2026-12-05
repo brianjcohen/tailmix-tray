@@ -4,7 +4,6 @@ package tray
 
 import (
 	"context"
-	"errors"
 
 	"fyne.io/systray"
 
@@ -66,13 +65,7 @@ func (a *App) renderMenu(v model.View) {
 			}
 			a.actFor("make "+v.GrantControl+" a tailmix operator", grantTimeout, func(ctx context.Context) error {
 				defer a.granting.Store(false)
-				err := a.grant(ctx)
-				if !errors.Is(err, desktop.ErrCanceled) {
-					// Whatever happened, the account's standing may have
-					// changed, even with the list unchanged: check again.
-					a.forgetOperators()
-				}
-				return err
+				return a.grantControl(ctx)
 			})
 		})
 	}

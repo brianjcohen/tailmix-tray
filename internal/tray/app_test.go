@@ -3,13 +3,20 @@
 package tray
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os/user"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/brianjcohen/tailmix-tray/internal/daemon"
+	"github.com/brianjcohen/tailmix-tray/internal/desktop"
 )
 
 func TestOfferGrant(t *testing.T) {
@@ -104,7 +111,7 @@ func TestOfferGrant(t *testing.T) {
 
 	// Starting over, as after a grant, checks again even for the same list.
 	settled = lookups.Load()
-	a.forgetOperators()
+	a.forgetOperators(false)
 	a.offerGrant([]string{"flaky"})
 	for deadline := time.Now().Add(5 * time.Second); ; {
 		a.ops.mu.Lock()
@@ -145,11 +152,9 @@ func TestOfferGrant(t *testing.T) {
 	})
 	ops := []string{"bob"}
 	b.offerGrant(ops)
-	for bobLookups.Load() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	waitFor(t, "the first check", func() bool { return bobLookups.Load() > 0 })
 	granted.Store(true)
-	b.forgetOperators()
+	b.forgetOperators(false)
 	close(gate)
 	// Let the old check finish before the next update, as when the grant's
 	// own refresh comes later.
@@ -183,9 +188,58 @@ func TestOfferGrant(t *testing.T) {
 		t.Errorf("%d checks around a grant, want 2", n)
 	}
 
+	// The other ordering: the next update comes while the old check is
+	// still running, so the old check must start the new one when it ends.
+	gate2 := make(chan struct{})
+	var granted2 atomic.Bool
+	var carolLookups atomic.Int32
+	d := New(Options{
+		Account: &daemon.Account{Name: "alex", UID: 1000, GIDs: []uint32{1000}},
+		Resolver: &daemon.Resolver{UserID: func(name string) (string, error) {
+			now := granted2.Load()
+			if carolLookups.Add(1) == 1 {
+				<-gate2
+			}
+			if now {
+				return "1000", nil
+			}
+			return "", user.UnknownUserError(name)
+		}},
+	})
+	ops2 := []string{"carol"}
+	d.offerGrant(ops2)
+	waitFor(t, "the first check", func() bool { return carolLookups.Load() > 0 })
+	granted2.Store(true)
+	d.forgetOperators(false)
+	if d.offerGrant(ops2) {
+		t.Fatal("offered while the old check was running")
+	}
+	close(gate2)
+	waitFor(t, "an answer after the grant", func() bool {
+		d.ops.mu.Lock()
+		defer d.ops.mu.Unlock()
+		return d.ops.known && !d.ops.running && !d.ops.stale
+	})
+	if d.offerGrant(ops2) {
+		t.Fatal("offered on the answer from before the grant")
+	}
+	if n := carolLookups.Load(); n != 2 {
+		t.Errorf("%d checks around a grant, want 2", n)
+	}
+
 	root := New(Options{Account: &daemon.Account{Name: "root", UID: 0}})
 	if root.settleForTest(t) {
 		t.Fatal("offered to root")
+	}
+}
+
+// waitFor fails the test if cond is not true within 5 seconds.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !cond(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
 	}
 }
 
@@ -199,4 +253,105 @@ func (a *App) settleForTest(t *testing.T) bool {
 		t.Fatal("no answer")
 	}
 	return a.offerGrant(nil)
+}
+
+func TestGrantControl(t *testing.T) {
+	defer func(wait, most time.Duration, tries int, settleFor time.Duration) {
+		opsRetryWait, opsRetryMax, opsRetryTries, grantSettle = wait, most, tries, settleFor
+	}(opsRetryWait, opsRetryMax, opsRetryTries, grantSettle)
+	opsRetryWait, opsRetryMax, opsRetryTries = 10*time.Millisecond, 20*time.Millisecond, 2
+	grantSettle = 200 * time.Millisecond
+
+	var mu sync.Mutex
+	operators := []string{"sam"}
+	setOps := func(ops ...string) { mu.Lock(); operators = ops; mu.Unlock() }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		json.NewEncoder(w).Encode(map[string][]string{"operators": operators})
+	}))
+	defer srv.Close()
+	client := daemon.New(func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	})
+
+	var grantErr error
+	a := New(Options{
+		Client:  client,
+		Account: &daemon.Account{Name: "alex", UID: 1000, GIDs: []uint32{1000}},
+		Resolver: &daemon.Resolver{UserID: func(name string) (string, error) {
+			switch name {
+			case "alex":
+				return "1000", nil
+			case "flaky":
+				return "", errors.New("directory server timed out")
+			}
+			return "", user.UnknownUserError(name)
+		}},
+		GrantControl: func(context.Context) error { return grantErr },
+	})
+	a.ctx = context.Background()
+	settle := func(ops ...string) bool {
+		t.Helper()
+		a.offerGrant(ops)
+		waitFor(t, "an answer", func() bool {
+			a.ops.mu.Lock()
+			defer a.ops.mu.Unlock()
+			// An unsure answer keeps a retry timer, so don't wait for it.
+			return a.ops.known && !a.ops.running && !a.ops.stale && (a.ops.timer == nil || !a.ops.sure)
+		})
+		return a.offerGrant(ops)
+	}
+
+	// A grant that failed but left the account an operator counts as done.
+	grantErr = errors.New("connection reset")
+	setOps("sam", "alex")
+	if err := a.grantControl(context.Background()); err != nil {
+		t.Errorf("grant that took effect reported %v", err)
+	}
+	setOps("sam")
+	if err := a.grantControl(context.Background()); err == nil {
+		t.Error("grant that did not take effect reported success")
+	}
+
+	// After a prompt timed out, the offer stays hidden for a while.
+	if !settle("sam") {
+		t.Fatal("not offered to a non-operator")
+	}
+	grantErr = desktop.ErrTimedOut
+	for len(a.refresh) > 0 {
+		<-a.refresh
+	}
+	if err := a.grantControl(context.Background()); !errors.Is(err, desktop.ErrTimedOut) {
+		t.Fatalf("timed-out grant reported %v", err)
+	}
+	if settle("sam") {
+		t.Error("offered again right after a timed-out prompt")
+	}
+	time.Sleep(grantSettle)
+	select {
+	case <-a.refresh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no refresh when the offer came back")
+	}
+	if !a.offerGrant([]string{"sam"}) {
+		t.Error("offer did not come back after the timed-out prompt settled")
+	}
+
+	// A grant that worked is trusted over an unsure check of the list it
+	// left, but not over a later list.
+	if !settle("flaky") {
+		t.Fatal("unsure answer not shown after its tries")
+	}
+	grantErr = nil
+	if err := a.grantControl(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if settle("flaky") {
+		t.Error("offered again after a grant, on an unsure answer")
+	}
+	if !settle("sam") {
+		t.Error("not offered for a later list that surely excludes the account")
+	}
 }

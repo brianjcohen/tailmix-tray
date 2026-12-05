@@ -3,6 +3,7 @@
 package tray
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -67,20 +68,113 @@ func TestRetryWait(t *testing.T) {
 	}
 }
 
+// restoreRegistration returns a function that puts back what tests replace.
+func restoreRegistration() func() {
+	wait, most, reg, present := registerWait, registerMaxWait, registerItem, hostPresent
+	return func() { registerWait, registerMaxWait, registerItem, hostPresent = wait, most, reg, present }
+}
+
+// runRegister runs registerWithHosts on a new connection and returns that
+// connection and a function that stops the loop and reports how long it
+// took to return.
+func runRegister(t *testing.T) (*dbus.Conn, func() time.Duration) {
+	t.Helper()
+	conn, err := dbus.ConnectSessionBus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	signals, err := watchHosts(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() { registerWithHosts(conn, signals, stop); close(done) }()
+	var took time.Duration
+	end := sync.OnceFunc(func() {
+		start := time.Now()
+		close(stop)
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("did not stop")
+		}
+		took = time.Since(start)
+	})
+	t.Cleanup(end)
+	return conn, func() time.Duration { end(); return took }
+}
+
+func TestRegisterNoHost(t *testing.T) {
+	defer restoreRegistration()()
+	registerWait, registerMaxWait = 10*time.Millisecond, 10*time.Millisecond
+	sessionBus(t)
+	// A missing host can look like any error, such as a failed activation;
+	// asking the bus settles it, and the tries stop.
+	var attempts atomic.Int32
+	registerItem = func(context.Context, *dbus.Conn) error {
+		attempts.Add(1)
+		return errors.New("activation failed")
+	}
+	_, stop := runRegister(t)
+	time.Sleep(50 * registerWait)
+	if n := attempts.Load(); n != 1 {
+		t.Errorf("%d tries with no host, want 1", n)
+	}
+	stop()
+}
+
+func TestRegisterSlowHost(t *testing.T) {
+	defer restoreRegistration()()
+	registerWait, registerMaxWait = 10*time.Millisecond, 10*time.Millisecond
+	sessionBus(t)
+	// The first host never answers; the try must not hold up the next
+	// host or quitting. hang makes every try hang until it is stopped.
+	var calls atomic.Int32
+	var hang atomic.Bool
+	register := registerItem
+	registerItem = func(ctx context.Context, conn *dbus.Conn) error {
+		if calls.Add(1) == 1 || hang.Load() {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return register(ctx, conn)
+	}
+	_, end1 := startWatcher(t, 0)
+	_, stop := runRegister(t)
+	waitFor(t, "the first try", func() bool { return calls.Load() > 0 })
+	end1()
+	w, end2 := startWatcher(t, 0)
+	select {
+	case <-w.registered:
+	case <-time.After(tryTimeout / 2):
+		t.Fatal("a stuck try held up registering with a new host")
+	}
+	end2()
+
+	// Quitting while a try hangs.
+	hang.Store(true)
+	before := calls.Load()
+	startWatcher(t, 0)
+	waitFor(t, "a try with the hanging host", func() bool { return calls.Load() > before })
+	if took := stop(); took > time.Second {
+		t.Errorf("quitting took %v with a try hanging", took)
+	}
+}
+
 func TestKeepRegistered(t *testing.T) {
-	defer func(wait, most time.Duration, f func(*dbus.Conn) error, present func(*dbus.Conn) (bool, error)) {
-		registerWait, registerMaxWait, registerItem, hostPresent = wait, most, f, present
-	}(registerWait, registerMaxWait, registerItem, hostPresent)
+	defer restoreRegistration()()
 	// Tries go on at a steady pace, so only a host leaving can stop them.
 	registerWait, registerMaxWait = 20*time.Millisecond, 20*time.Millisecond
-	// Looking for a host at start fails: the tray must try anyway.
-	hostPresent = func(*dbus.Conn) (bool, error) { return false, errors.New("bus busy") }
+	// Looking for a host fails: the tray must keep trying while the
+	// refusing host is there.
+	hostPresent = func(context.Context, *dbus.Conn) (bool, error) { return false, errors.New("bus busy") }
 	// Count the tray's own tries, which go on even with no host to see them.
 	var attempts atomic.Int32
 	register := registerItem
-	registerItem = func(conn *dbus.Conn) error {
+	registerItem = func(ctx context.Context, conn *dbus.Conn) error {
 		attempts.Add(1)
-		return register(conn)
+		return register(ctx, conn)
 	}
 	sessionBus(t)
 
