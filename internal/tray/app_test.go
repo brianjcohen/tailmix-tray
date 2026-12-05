@@ -371,9 +371,16 @@ func TestGrantControl(t *testing.T) {
 	if err := a.grantControl(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	a.ops.mu.Lock()
+	known := a.ops.known
+	a.ops.mu.Unlock()
+	if known {
+		t.Error("the answer from before a grant that worked is still on show")
+	}
 	if settle("sam") {
 		t.Error("offered on a list from before a grant that worked")
 	}
+	a.hideOffer(0) // Past the wait: only the list the grant left counts.
 	if settle("sam", "alex") {
 		t.Error("offered after a grant that worked")
 	}
