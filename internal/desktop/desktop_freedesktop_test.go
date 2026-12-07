@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ func TestMenuLabel(t *testing.T) {
 }
 
 func TestPlasmaPanel(t *testing.T) {
+	noKDEReader(t)
 	write := func(path, body string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -136,24 +138,17 @@ func within(t *testing.T, what string, f func()) {
 	}
 }
 
-func TestKConfigValue(t *testing.T) {
-	dir := t.TempDir()
-	file := func(name, body string) string {
-		t.Helper()
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	t.Setenv("TRAY_TEST_THEME", "fromenv")
+type kconfigCase struct {
+	name           string
+	user, mid, sys string // the user's file, then defaults by priority
+	want           string
+	wantOK         bool
+}
+
+// kconfigCases are Theme/name lookups in plasmarc files.
+func kconfigCases() []kconfigCase {
 	lockedSys := "[Theme][$i]\nx=1\n[Theme]\nname=s\n"
-	cases := []struct {
-		name           string
-		user, mid, sys string // the user's file, then defaults by priority
-		want           string
-		wantOK         bool
-	}{
+	return []kconfigCase{
 		{"user overrides system", "[Theme]\nname=u\n", "", "[Theme]\nname=s\n", "u", true},
 		{"system when the user has none", "[Other]\nname=u\n", "", "[Theme]\nname=s\n", "s", true},
 		{"defaults cascade", "", "[Theme]\nname=m\n", "[Theme]\nname=s\n", "m", true},
@@ -193,7 +188,27 @@ func TestKConfigValue(t *testing.T) {
 		{"100 malformed lines end the file", strings.Repeat("bad\n", 100) + "[Theme]\nname=u\n", "", "[Theme]\nname=s\n", "s", true},
 		{"large file", strings.Repeat("# padding padding padding padding\n", 64<<10) + "[Theme]\nname=u\n", "", "", "u", true},
 	}
-	for _, c := range cases {
+}
+
+// noKDEReader makes plasmaPanel use the Go port, for the test.
+func noKDEReader(t *testing.T) {
+	old := kdeReaders
+	kdeReaders = nil
+	t.Cleanup(func() { kdeReaders = old })
+}
+
+func TestKConfigValue(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name, body string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	t.Setenv("TRAY_TEST_THEME", "fromenv")
+	for _, c := range kconfigCases() {
 		t.Run(c.name, func(t *testing.T) {
 			paths := []string{file("user", c.user), file("mid", c.mid), file("sys", c.sys), filepath.Join(dir, "missing")}
 			got, ok := kconfigValue(paths, "Theme", "name")
@@ -201,6 +216,52 @@ func TestKConfigValue(t *testing.T) {
 				t.Errorf("kconfigValue = %q, %v; want %q, %v", got, ok, c.want, c.wantOK)
 			}
 		})
+	}
+}
+
+// TestKDERead runs the same lookups through KDE's own reader, where it is
+// installed, which checks the Go port against KConfig itself.
+func TestKDERead(t *testing.T) {
+	if _, err := exec.LookPath("kreadconfig6"); err != nil {
+		t.Skip("kreadconfig6 not installed")
+	}
+	old := kdeReaders
+	kdeReaders = []string{"kreadconfig6"}
+	t.Cleanup(func() { kdeReaders = old })
+	t.Setenv("TRAY_TEST_THEME", "fromenv")
+	// Localized entries in the cases are for de, which this locale skips.
+	t.Setenv("LC_ALL", "fr_FR.UTF-8")
+	t.Setenv("LANGUAGE", "")
+	base := t.TempDir()
+	dirs := []string{filepath.Join(base, "user"), filepath.Join(base, "mid"), filepath.Join(base, "sys"), filepath.Join(base, "missing")}
+	for _, d := range dirs[:3] {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range kconfigCases() {
+		t.Run(c.name, func(t *testing.T) {
+			for i, body := range []string{c.user, c.mid, c.sys} {
+				if err := os.WriteFile(filepath.Join(dirs[i], "plasmarc"), []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, ok, read := kdeRead(dirs, "plasmarc", "Theme", "name")
+			if !read {
+				t.Fatal("kreadconfig6 did not run")
+			}
+			if got != c.want || ok != c.wantOK {
+				t.Errorf("kreadconfig6 = %q, %v; want %q, %v", got, ok, c.want, c.wantOK)
+			}
+		})
+	}
+	// A localized entry for the user's locale wins, as Plasma reads it.
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	if err := os.WriteFile(filepath.Join(dirs[0], "plasmarc"), []byte("[Theme]\nname[de]=x\nname=u\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := kdeRead(dirs, "plasmarc", "Theme", "name"); got != "x" {
+		t.Errorf("localized entry: got %q, want x", got)
 	}
 }
 

@@ -112,8 +112,9 @@ The tray is a freedesktop.org StatusNotifierItem, with its menu over
 | i3bar and other XEmbed-only trays | Run [snixembed](https://git.sr.ht/~steef/snixembed) to bridge |
 
 Starting the tray before the panel is fine: it registers once the panel's
-tray host appears. It never asks D-Bus to start a tray host: every desktop
-above runs its own with the panel. It also registers again when the panel restarts, as after
+tray host appears. Only the tray library's first registration, at startup,
+lets D-Bus start a tray host that is installed but not running; the tray's
+own registrations after that never do. It also registers again when the panel restarts, as after
 suspend and resume with some bars. (The tray library alone can lose the icon
 then: [fyne-io/systray#131](https://github.com/fyne-io/systray/issues/131).
 The tray works around it until the library's fix,

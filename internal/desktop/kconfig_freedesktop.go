@@ -14,7 +14,8 @@ import (
 )
 
 // kconfigValue reads one key from a cascade of KDE config files the way
-// KConfig does (KConfigIniBackend::parseConfig, KEntryMap::setEntry and
+// KConfig does, for when KDE's own reader is missing (see kdeRead). It
+// follows KConfig (KConfigIniBackend::parseConfig, KEntryMap::setEntry and
 // KConfigPrivate::expandString in KF6). paths are listed highest priority
 // first, as XDG directories are; paths[0] is the user's own file and the
 // rest are defaults.
@@ -28,8 +29,9 @@ import (
 //   - a file with a [$i] line ends the cascade.
 //
 // [$e] expands environment variables (see kconfigExpand) and [$d] deletes
-// the key. Localized entries, such as key[de]=, are ignored: a theme name is
-// not localized. As in KConfig, a file stops being read after 100 malformed
+// the key. Localized entries, such as key[de]=, are ignored: KConfig picks
+// them by Qt's locale, which only Qt can work out exactly, and a theme name
+// is not localized. As in KConfig, a file stops being read after 100 malformed
 // lines, and a line longer than 1.5 MiB is read as several.
 func kconfigValue(paths []string, group, key string) (string, bool) {
 	s := kconfigState{group: group, key: key, locked: map[string]bool{}}

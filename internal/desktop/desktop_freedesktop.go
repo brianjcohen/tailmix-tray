@@ -152,7 +152,10 @@ func plasmaPanel(configs, datas []string) Theme {
 	for i, dir := range configs {
 		rcs[i] = filepath.Join(dir, "plasmarc")
 	}
-	name, ok := kconfigValue(rcs, "Theme", "name")
+	name, ok, read := kdeRead(configs, "plasmarc", "Theme", "name")
+	if !read {
+		name, ok = kconfigValue(rcs, "Theme", "name")
+	}
 	if !ok {
 		name = "default"
 	}
@@ -160,14 +163,17 @@ func plasmaPanel(configs, datas []string) Theme {
 		return Unknown
 	}
 	// Plasma reads only the first colors file it finds, even one it cannot
-	// read. A color it lacks comes from the color scheme, which the caller
-	// asks the portal for.
+	// read. A color it lacks comes from the color scheme: KDE's reader
+	// finds it in kdeglobals, and otherwise the caller asks the portal.
 	for _, dir := range datas {
 		path := filepath.Join(dir, "plasma", "desktoptheme", name, "colors")
 		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
-		v, ok := kconfigValue([]string{path}, "Colors:Window", "BackgroundNormal")
+		v, ok, read := kdeRead(configs, path, "Colors:Window", "BackgroundNormal")
+		if !read {
+			v, ok = kconfigValue([]string{path}, "Colors:Window", "BackgroundNormal")
+		}
 		if !ok {
 			return Unknown
 		}
@@ -181,6 +187,68 @@ func plasmaPanel(configs, datas []string) Theme {
 		return Light
 	}
 	return Unknown
+}
+
+// kdeReaders are KDE's own config readers, newest first. They ship with
+// the KConfig library, so every Plasma has one. Tests replace them.
+var kdeReaders = []string{"kreadconfig6", "kreadconfig5"}
+
+// kdeReadTimeout bounds one read; KConfig blocks on a FIFO, as Plasma would.
+var kdeReadTimeout = 3 * time.Second
+
+// kdeUnset is the default the reader is told to print when the key is not
+// set, so that an empty value can be told apart.
+const kdeUnset = "\x01tailmix-tray: unset\x01"
+
+// kdeRead reads a key with KDE's own reader, so it gets exactly what Plasma
+// reads, locale rules and all. file is a name looked up in the config
+// directories, as plasmarc, or an absolute path; configs are the config
+// directories, highest priority first, passed on as XDG_CONFIG_HOME and
+// XDG_CONFIG_DIRS. Like Plasma, it includes the kdeglobals files, where the
+// reader can (kreadconfig6). read is false if no reader ran, so the caller
+// falls back to kconfigValue; a read that timed out counts as run, with the
+// key not set.
+func kdeRead(configs []string, file, group, key string) (value string, ok, read bool) {
+	for _, name := range kdeReaders {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		args := []string{"--file", file, "--group", group, "--key", key, "--default", kdeUnset}
+		if name == "kreadconfig6" {
+			args = append([]string{"--include-globals"}, args...)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), kdeReadTimeout)
+		cmd := exec.CommandContext(ctx, path, args...)
+		cmd.Env = kdeEnv(configs)
+		cmd.WaitDelay = time.Second
+		out, err := cmd.Output()
+		timedOut := ctx.Err() != nil
+		cancel()
+		if timedOut {
+			return "", false, true
+		}
+		if err != nil {
+			continue
+		}
+		v := strings.TrimSuffix(string(out), "\n")
+		if v == kdeUnset {
+			return "", false, true
+		}
+		return v, true, true
+	}
+	return "", false, false
+}
+
+// kdeEnv is the environment with the config directories set to configs.
+func kdeEnv(configs []string) []string {
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "XDG_CONFIG_HOME=") || strings.HasPrefix(kv, "XDG_CONFIG_DIRS=")
+	})
+	if len(configs) == 0 {
+		return env
+	}
+	return append(env, "XDG_CONFIG_HOME="+configs[0], "XDG_CONFIG_DIRS="+strings.Join(configs[1:], ":"))
 }
 
 // configDirs lists the XDG config directories, highest priority first: the
