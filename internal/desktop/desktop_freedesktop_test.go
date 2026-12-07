@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestMenuLabel(t *testing.T) {
@@ -100,21 +102,37 @@ func TestPlasmaPanel(t *testing.T) {
 	if err := syscall.Mkfifo(userColors, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := plasmaPanel(configs, datas); got != Dark {
-		t.Errorf("colors FIFO in the user copy: plasmaPanel = %v, want Dark from the system copy", got)
-	}
+	within(t, "plasmaPanel with a FIFO", func() {
+		if got := plasmaPanel(configs, datas); got != Dark {
+			t.Errorf("colors FIFO in the user copy: plasmaPanel = %v, want Dark from the system copy", got)
+		}
+	})
 	if err := syscall.Mkfifo(filepath.Join(user, "plasmarc.fifo"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := kconfigValue([]string{filepath.Join(user, "plasmarc.fifo")}, "Theme", "name"); ok {
-		t.Error("read a value from a FIFO")
-	}
+	within(t, "kconfigValue on a FIFO", func() {
+		if _, ok := kconfigValue([]string{filepath.Join(user, "plasmarc.fifo")}, "Theme", "name"); ok {
+			t.Error("read a value from a FIFO")
+		}
+	})
 	if err := os.Remove(userColors); err != nil {
 		t.Fatal(err)
 	}
 	theme(userData, "openSUSEdark", "#31363b")
 	if got := plasmaPanel(configs, datas); got != Dark {
 		t.Errorf("hex color: plasmaPanel = %v, want Dark", got)
+	}
+}
+
+// within fails the test if f takes too long, as a read that blocks would.
+func within(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s did not return", what)
 	}
 }
 
@@ -129,44 +147,100 @@ func TestKConfigValue(t *testing.T) {
 		return p
 	}
 	t.Setenv("TRAY_TEST_THEME", "fromenv")
+	lockedSys := "[Theme][$i]\nx=1\n[Theme]\nname=s\n"
 	cases := []struct {
-		name      string
-		user, sys string
-		want      string
-		wantOK    bool
+		name           string
+		user, mid, sys string // the user's file, then defaults by priority
+		want           string
+		wantOK         bool
 	}{
-		{"user overrides system", "[Theme]\nname=u\n", "[Theme]\nname=s\n", "u", true},
-		{"system when the user has none", "[Other]\nname=u\n", "[Theme]\nname=s\n", "s", true},
-		{"last entry in a file wins", "[Theme]\nname=a\nname=b\n", "", "b", true},
-		{"group can repeat", "[Theme]\nname=a\n[Other]\nx=1\n[Theme]\nname=b\n", "", "b", true},
-		{"immutable group", "[Theme]\nname=u\n", "[Theme][$i]\nname=s\n", "s", true},
-		{"immutable key", "[Theme]\nname=u\n", "[Theme]\nname[$i]=s\n", "s", true},
-		{"immutable file", "[Theme]\nname=u\n", "[$i]\n[Theme]\nname=s\n", "s", true},
-		{"immutable file after a default-group entry", "[Theme]\nname=u\n", "x=1\n[$i]\n[Theme]\nname=s\n", "s", true},
-		{"immutable file after a group", "[Theme]\nname=u\n", "[Other]\na=1\n[$i]\n[Theme]\nname=s\n", "s", true},
-		{"lock ends at the next header of the group", "", "[Theme][$i]\nother=1\n[Theme]\nname=a\nname=b\n", "b", true},
-		{"immutable key holds in its own file", "", "[Theme]\nname[$i]=s\nname=t\n", "s", true},
-		{"immutable group holds in its own file", "", "[Theme][$i]\nname=s\nname=t\n", "s", true},
-		{"immutable group without the key", "[Theme]\nname=u\n", "[Theme][$i]\nother=1\n", "", false},
-		{"expansion", "[Theme]\nname[$e]=${TRAY_TEST_THEME}\n", "", "fromenv", true},
-		{"literal dollar", "[Theme]\nname[$e]=a$$b\n", "", "a$b", true},
-		{"odd dollars kept", "[Theme]\nname[$e]=a$-b${c$(d)$\n", "", "a$-b${c$(d)$", true},
-		{"plain variable", "[Theme]\nname[$e]=x$TRAY_TEST_THEME.y\n", "", "xfromenv.y", true},
-		{"hex escape", "[Theme]\nname=my\\x2dtheme\n", "", "my-theme", true},
-		{"no expansion without the flag", "[Theme]\nname=$TRAY_TEST_THEME\n", "", "$TRAY_TEST_THEME", true},
-		{"localized key ignored", "[Theme]\nname[de]=x\nname[de][$i]=y\n", "[Theme]\nname=s\n", "s", true},
-		{"deleted key", "[Theme]\nname[$d]=\n", "[Theme]\nname=s\n", "", false},
-		{"escapes", "[Theme]\nname=\\sa\\\\b\n", "", " a\\b", true},
-		{"comments and spaces", "# c\n[Theme]\n  name = u \n", "", "u", true},
+		{"user overrides system", "[Theme]\nname=u\n", "", "[Theme]\nname=s\n", "u", true},
+		{"system when the user has none", "[Other]\nname=u\n", "", "[Theme]\nname=s\n", "s", true},
+		{"defaults cascade", "", "[Theme]\nname=m\n", "[Theme]\nname=s\n", "m", true},
+		{"last entry in a file wins", "[Theme]\nname=a\nname=b\n", "", "", "b", true},
+		{"group can repeat", "[Theme]\nname=a\n[Other]\nx=1\n[Theme]\nname=b\n", "", "", "b", true},
+		{"immutable group", "[Theme]\nname=u\n", "[Theme]\nname=m\n", "[Theme][$i]\nname=s\n", "s", true},
+		{"immutable key", "[Theme]\nname=u\n", "", "[Theme]\nname[$i]=s\n", "s", true},
+		{"immutable file", "[Theme]\nname=u\n", "", "[$i]\n[Theme]\nname=s\n", "s", true},
+		{"immutable file after a default-group entry", "[Theme]\nname=u\n", "", "x=1\n[$i]\n[Theme]\nname=s\n", "s", true},
+		{"immutable file after a group", "[Theme]\nname=u\n", "", "[Other]\na=1\n[$i]\n[Theme]\nname=s\n", "s", true},
+		{"lock ends at the next header of the group", "", "", "[Theme][$i]\nother=1\n[Theme]\nname=a\nname=b\n", "b", true},
+		{"lock ends at the next header in the user's file", "[Theme][$i]\nother=1\n[Theme]\nname=u\n", "", "[Theme]\nname=s\n", "u", true},
+		{"immutable key holds in its own file", "", "", "[Theme]\nname[$i]=s\nname=t\n", "s", true},
+		{"immutable group holds in its own file", "", "", "[Theme][$i]\nname=s\nname=t\n", "s", true},
+		{"immutable group without the key", "[Theme]\nname=u\n", "", "[Theme][$i]\nother=1\n", "", false},
+		{"locked group takes no new key from defaults", "", "[Theme]\nname=m\n", "[Theme][$i]\nother=1\n", "", false},
+		{"locked group skips the user's file", "[Theme]\nname=u\n", "", lockedSys, "s", true},
+		{"locked group's plain key changes in defaults", "[Theme]\nname=u\n", "[Theme]\nname=m\n", lockedSys, "m", true},
+		{"malformed header keeps the group", "[Theme]\n[Broken\nname=u\n", "", "", "u", true},
+		{"text after a header", "[Theme]junk\nname=u\n", "", "", "u", true},
+		{"escaped header", "[Th\\x65me]\nname=u\n", "", "", "u", true},
+		{"space before the options is part of the key", "[Theme]\nname [$i]=u\n", "", "[Theme]\nname=s\n", "s", true},
+		{"expansion", "[Theme]\nname[$e]=${TRAY_TEST_THEME}\n", "", "", "fromenv", true},
+		{"no expansion without the flag", "[Theme]\nname=$TRAY_TEST_THEME\n", "", "", "$TRAY_TEST_THEME", true},
+		{"hex escape", "[Theme]\nname=my\\x2dtheme\n", "", "", "my-theme", true},
+		{"short hex escape", "[Theme]\nname=a\\x4\n", "", "", "ax", true},
+		{"bad hex escape", "[Theme]\nname=a\\xzzb\n", "", "", "axb", true},
+		{"escapes", "[Theme]\nname=\\sa\\\\b\n", "", "", " a\\b", true},
+		{"list escapes kept", "[Theme]\nname=a\\;b\\,c\n", "", "", "a\\;b\\,c", true},
+		{"unknown escape", "[Theme]\nname=\\sa\\qb\n", "", "", " a\\\\qb", true},
+		{"final backslash dropped", "[Theme]\nname=ab\\\n", "", "", "ab", true},
+		{"localized key ignored", "[Theme]\nname[de]=x\nname[de][$i]=y\n", "", "[Theme]\nname=s\n", "s", true},
+		{"deleted key", "[Theme]\nname[$d]=\n", "", "[Theme]\nname=s\n", "", false},
+		{"deleted key, then set", "[Theme]\nname[$d]\nname=u\n", "", "[Theme]\nname=s\n", "u", true},
+		{"comments and spaces", "# c\n[Theme]\n  name = u \n", "", "", "u", true},
+		{"99 malformed lines", strings.Repeat("bad\n", 99) + "[Theme]\nname=u\n", "", "[Theme]\nname=s\n", "u", true},
+		{"100 malformed lines end the file", strings.Repeat("bad\n", 100) + "[Theme]\nname=u\n", "", "[Theme]\nname=s\n", "s", true},
+		{"large file", strings.Repeat("# padding padding padding padding\n", 64<<10) + "[Theme]\nname=u\n", "", "", "u", true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			paths := []string{file("user", c.user), file("sys", c.sys), filepath.Join(dir, "missing")}
+			paths := []string{file("user", c.user), file("mid", c.mid), file("sys", c.sys), filepath.Join(dir, "missing")}
 			got, ok := kconfigValue(paths, "Theme", "name")
 			if got != c.want || ok != c.wantOK {
 				t.Errorf("kconfigValue = %q, %v; want %q, %v", got, ok, c.want, c.wantOK)
 			}
 		})
+	}
+}
+
+func TestKConfigExpand(t *testing.T) {
+	t.Setenv("TRAY_TEST_THEME", "fromenv")
+	t.Setenv("TRAY_T\xc9ST", "latin")
+	t.Setenv("TRAY_?", "greek")
+	t.Setenv("TRAY_EMPTY", "")
+	t.Setenv("HOME", "/home/u")
+	t.Setenv("XDG_CONFIG_HOME", "/cfg")
+	t.Setenv("XDG_DATA_HOME", "relative")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("QT_CACHE_HOME", "")
+	t.Setenv("QT_CONFIG_HOME", "")
+	t.Setenv("QT_DATA_HOME", "")
+	for _, c := range []struct{ in, want string }{
+		{"${TRAY_TEST_THEME}", "fromenv"},
+		{"x$TRAY_TEST_THEME.y", "xfromenv.y"},
+		{"a$$b", "a$b"},
+		{"a$$$TRAY_TEST_THEME", "a$fromenv"},
+		{"a$-b", "a-b"},
+		{"$(cmd)", "(cmd)"},
+		{"a${}b", "ab"},
+		{"x${TRAY_TEST_THEME", "xfromenv"},
+		{"x${", "x"},
+		{"end$", "end$"},
+		{"$TRAY_T\u00c9ST!", "latin!"},
+		{"$TRAY_\u03a9!", "greek!"},
+		{"$TRAY_EMPTY|$TRAY_UNSET|", "||"},
+		{"$QT_CONFIG_HOME/a", "/cfg/a"},
+		{"$QT_DATA_HOME/a", "/home/u/.local/share/a"},
+		{"$QT_CACHE_HOME/a", "/home/u/.cache/a"},
+	} {
+		if got := kconfigExpand(c.in); got != c.want {
+			t.Errorf("kconfigExpand(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	t.Setenv("QT_CONFIG_HOME", "/qt")
+	if got := kconfigExpand("$QT_CONFIG_HOME"); got != "/qt" {
+		t.Errorf("set QT_CONFIG_HOME: got %q", got)
 	}
 }
 

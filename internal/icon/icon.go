@@ -59,7 +59,8 @@ func Image(state model.Icon, style Style) *image.NRGBA {
 	paint(img, func(x, y float64) (color.NRGBA, bool) {
 		col, row := min(int(x/pitch), 2), min(int(y/pitch), 2)
 		d := math.Hypot(x-(float64(col)+0.5)*pitch, y-(float64(row)+0.5)*pitch)
-		if state.Alert && col == 2 && row == 2 {
+		if state.Alert {
+			// The triangle's halo reaches a little above its cell.
 			switch triangle(x-(2.5*pitch), y-(2.5*pitch)) {
 			case inside:
 				return amber, true
@@ -68,7 +69,9 @@ func Image(state model.Icon, style Style) *image.NRGBA {
 					return halo, true
 				}
 			}
-			return color.NRGBA{}, false
+			if col == 2 && row == 2 {
+				return color.NRGBA{}, false
+			}
 		}
 		switch dotShape(state.Glyph, col, row) {
 		case filled:
@@ -102,13 +105,19 @@ const (
 )
 
 // The warning triangle, relative to its cell's center: point up, base
-// down. With its halo it stays inside the cell with the same clear gap the
-// dots keep from their neighbours, and it is a little taller than a dot.
+// down. It is as large as the space allows, though smaller in area than a
+// dot: as wide and tall as its cell less its halo and a gap on each side.
+// It is then lifted by two gaps, so that its visual center, halfway between
+// the middle of its box and its centroid, lines up with the dots' row.
+// That leaves its halo one gap clear of the dot above and three gaps clear
+// of the bottom edge. Dots keep two gaps from the edges and four from each
+// other; the triangle's right side keeps one gap from the edge.
 const (
-	triTip  = -(pitch/2 - rim - gap) // y of the tip
-	triBase = pitch/2 - rim - gap    // y of the base
-	triHalf = pitch/2 - rim - gap    // half the base's width
 	gap     = (pitch/2 - radius - rim) / 2
+	triLift = 2 * gap
+	triTip  = -(pitch/2 - rim - gap) - triLift // y of the tip
+	triBase = pitch/2 - rim - gap - triLift    // y of the base
+	triHalf = pitch/2 - rim - gap              // half the base's width
 )
 
 // triangle places the point (dx, dy), relative to the alert cell's center,

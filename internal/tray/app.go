@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -217,12 +218,18 @@ var (
 	opsRetryWait  = 30 * time.Second
 	opsRetryMax   = 5 * time.Minute
 	opsRetryTries = 5
-	// grantSettle is how long the offer stays hidden after a grant: after
-	// one that worked, updates under way may still bring the old list, and
-	// after a prompt that timed out, the root program may still be adding
-	// the operator.
+	// grantSettle is how long the offer stays hidden after a prompt that
+	// timed out, as the root program may still be adding the operator.
 	grantSettle = 30 * time.Second
+	// grantHide is the longest the offer stays hidden after a grant that
+	// worked, while tailmixd may still serve the list from before it. It
+	// ends sooner, as soon as a list admits the account.
+	grantHide = 5 * time.Minute
 )
+
+// namesFold is whether user names compare without regard to case, as
+// macOS's directory does.
+var namesFold = runtime.GOOS == "darwin"
 
 // operatorCheck is the answer to whether the account is an operator, for
 // one operator list. Resolving names can mean slow directory lookups, so it
@@ -272,12 +279,17 @@ func (a *App) offerGrant(ops []string) bool {
 }
 
 // listsAccount reports whether ops names the account itself, as
-// -add-operator adds it: "name" or "user:name". ("uid:N" needs no lookup,
-// so its answer is never unsure.) It compares names exactly: another name
-// for the same user, such as an alias, does not count.
+// -add-operator adds it: "name" or "user:name", ignoring case where user
+// names do. ("uid:N" needs no lookup, so its answer is never unsure.)
+// Another name for the same user, such as an alias, cannot count: telling
+// would take the lookup that failed.
 func (a *App) listsAccount(ops []string) bool {
 	return slices.ContainsFunc(ops, func(op string) bool {
-		return op == a.account.Name || op == "user:"+a.account.Name
+		name := strings.TrimPrefix(op, "user:")
+		if namesFold {
+			return strings.EqualFold(name, a.account.Name)
+		}
+		return name == a.account.Name
 	})
 }
 
@@ -353,6 +365,11 @@ func (a *App) checkOperator(gen int, ops []string) {
 	c.tries++
 	if sure || c.tries >= opsRetryTries {
 		c.known, c.is, c.sure = true, is, sure
+		if is {
+			// The grant, if any, has taken: should the account lose its
+			// standing later, offer again at once.
+			c.hideUntil = time.Time{}
+		}
 	}
 	if sure {
 		return
@@ -401,9 +418,9 @@ func (a *App) grantControl(ctx context.Context) error {
 		}
 	}
 	if err == nil {
-		// Updates already under way may bring lists from before the
-		// grant: don't offer again on those.
-		a.hideOffer(grantSettle)
+		// tailmixd may still serve lists from before the grant: don't
+		// offer again on those.
+		a.hideOffer(grantHide)
 	}
 	// Whatever happened, the account's standing may have changed, even
 	// with the list unchanged: check again.

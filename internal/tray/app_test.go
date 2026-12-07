@@ -256,11 +256,12 @@ func (a *App) settleForTest(t *testing.T) bool {
 }
 
 func TestGrantControl(t *testing.T) {
-	defer func(wait, most time.Duration, tries int, settleFor time.Duration) {
-		opsRetryWait, opsRetryMax, opsRetryTries, grantSettle = wait, most, tries, settleFor
-	}(opsRetryWait, opsRetryMax, opsRetryTries, grantSettle)
+	defer func(wait, most time.Duration, tries int, settleFor, hideFor time.Duration, fold bool) {
+		opsRetryWait, opsRetryMax, opsRetryTries, grantSettle, grantHide, namesFold = wait, most, tries, settleFor, hideFor, fold
+	}(opsRetryWait, opsRetryMax, opsRetryTries, grantSettle, grantHide, namesFold)
 	opsRetryWait, opsRetryMax, opsRetryTries = 10*time.Millisecond, 20*time.Millisecond, 2
-	grantSettle = time.Hour // The test ends the wait itself.
+	grantSettle, grantHide = time.Hour, time.Hour // The test ends the waits itself.
+	namesFold = false
 
 	var mu sync.Mutex
 	operators := []string{"sam"}
@@ -358,6 +359,15 @@ func TestGrantControl(t *testing.T) {
 			t.Errorf("offered on an unsure answer for %q, which names the account", ops)
 		}
 	}
+	// Names differ by case only where user names ignore it, as on macOS.
+	if !settle("flaky", "Alex") {
+		t.Error("an unsure answer for another user's name was hidden")
+	}
+	namesFold = true
+	if settle("flaky", "user:ALEX") {
+		t.Error("offered on an unsure answer for a list that names the account in other case, on macOS")
+	}
+	namesFold = false
 	alexDown.Store(false)
 
 	// After a grant that worked, the answer from before it is dropped,
@@ -380,8 +390,12 @@ func TestGrantControl(t *testing.T) {
 	if settle("sam") {
 		t.Error("offered on a list from before a grant that worked")
 	}
-	a.hideOffer(0) // Past the wait: only the list the grant left counts.
+	// The wait ends as soon as a list admits the account, so losing its
+	// standing later brings the offer back at once.
 	if settle("sam", "alex") {
 		t.Error("offered after a grant that worked")
+	}
+	if !settle("sam") {
+		t.Error("not offered after the account was removed, once a list had admitted it")
 	}
 }
