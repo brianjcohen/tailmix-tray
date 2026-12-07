@@ -222,9 +222,7 @@ func TestKConfigValue(t *testing.T) {
 // TestKDERead runs the same lookups through KDE's own reader, where it is
 // installed, which checks the Go port against KConfig itself.
 func TestKDERead(t *testing.T) {
-	if _, err := exec.LookPath("kreadconfig6"); err != nil {
-		t.Skip("kreadconfig6 not installed")
-	}
+	needKReadConfig6(t)
 	old := kdeReaders
 	kdeReaders = []string{"kreadconfig6"}
 	t.Cleanup(func() { kdeReaders = old })
@@ -246,7 +244,7 @@ func TestKDERead(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			got, ok, read := kdeRead(dirs, "plasmarc", "Theme", "name")
+			got, ok, read := (&kdeReader{}).read(dirs, "plasmarc", "Theme", "name")
 			if !read {
 				t.Fatal("kreadconfig6 did not run")
 			}
@@ -260,8 +258,98 @@ func TestKDERead(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dirs[0], "plasmarc"), []byte("[Theme]\nname[de]=x\nname=u\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, _ := kdeRead(dirs, "plasmarc", "Theme", "name"); got != "x" {
+	if got, _, _ := (&kdeReader{}).read(dirs, "plasmarc", "Theme", "name"); got != "x" {
 		t.Errorf("localized entry: got %q, want x", got)
+	}
+}
+
+// needKReadConfig6 skips the test unless a kreadconfig6 that knows
+// --include-globals is installed.
+func needKReadConfig6(t *testing.T) {
+	t.Helper()
+	out, _ := exec.Command("kreadconfig6", "--help").CombinedOutput()
+	if !strings.Contains(string(out), "--include-globals") {
+		t.Skip("no kreadconfig6 with --include-globals")
+	}
+}
+
+// plasmaFiles writes a plasmarc naming theme and the colors files of two
+// themes, dark and light, and returns the config and data directories.
+func plasmaFiles(t *testing.T, theme string) (configs, datas []string) {
+	t.Helper()
+	base := t.TempDir()
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configs = []string{filepath.Join(base, "config"), filepath.Join(base, "xdg")}
+	datas = []string{filepath.Join(base, "data")}
+	write(filepath.Join(configs[0], "plasmarc"), "[Theme]\nname="+theme+"\n")
+	write(filepath.Join(datas[0], "plasma", "desktoptheme", "dark", "colors"), "[Colors:Window]\nBackgroundNormal=20,20,20\n")
+	write(filepath.Join(datas[0], "plasma", "desktoptheme", "light", "colors"), "[Colors:Window]\nBackgroundNormal=250,250,250\n")
+	write(filepath.Join(datas[0], "plasma", "desktoptheme", "nocolor", "colors"), "[Colors:Window]\nForegroundNormal=0,0,0\n")
+	return configs, datas
+}
+
+// fakeReader installs a shell script as the only KDE reader.
+func fakeReader(t *testing.T, script string) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "kreadconfig-fake")
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := kdeReaders
+	kdeReaders = []string{p}
+	t.Cleanup(func() { kdeReaders = old })
+}
+
+func TestPlasmaPanelKDEReader(t *testing.T) {
+	// The reader's answer wins over the Go port's.
+	configs, datas := plasmaFiles(t, "light")
+	fakeReader(t, `case "$*" in *BackgroundNormal*) echo 20,20,20;; *) echo dark;; esac`)
+	if got := plasmaPanel(configs, datas); got != Dark {
+		t.Errorf("with the reader: plasmaPanel = %v, want Dark", got)
+	}
+
+	// A reader that doesn't answer in time leaves the Go port to answer,
+	// after one wait only.
+	defer func(d time.Duration) { kdeReadTimeout = d }(kdeReadTimeout)
+	kdeReadTimeout = 100 * time.Millisecond
+	fakeReader(t, "exec sleep 10")
+	start := time.Now()
+	within(t, "plasmaPanel with a slow reader", func() {
+		if got := plasmaPanel(configs, datas); got != Light {
+			t.Errorf("slow reader: plasmaPanel = %v, want Light from the Go port", got)
+		}
+	})
+	if took := time.Since(start); took > 1500*time.Millisecond {
+		t.Errorf("slow reader held plasmaPanel up for %v", took)
+	}
+}
+
+func TestPlasmaPanelKDEGlobals(t *testing.T) {
+	needKReadConfig6(t)
+	old := kdeReaders
+	kdeReaders = []string{"kreadconfig6"}
+	t.Cleanup(func() { kdeReaders = old })
+	// A colors file without the window background takes it from the color
+	// scheme in kdeglobals, as Plasma does.
+	configs, datas := plasmaFiles(t, "nocolor")
+	if err := os.WriteFile(filepath.Join(configs[0], "kdeglobals"), []byte("[Colors:Window]\nBackgroundNormal=30,30,30\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := plasmaPanel(configs, datas); got != Dark {
+		t.Errorf("plasmaPanel = %v, want Dark from kdeglobals", got)
+	}
+	// The real reader agrees with the port on a plain theme.
+	configs, datas = plasmaFiles(t, "light")
+	if got := plasmaPanel(configs, datas); got != Light {
+		t.Errorf("plasmaPanel = %v, want Light", got)
 	}
 }
 
